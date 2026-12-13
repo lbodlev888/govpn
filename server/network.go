@@ -50,12 +50,12 @@ func handleKeepAlive(packet []byte, src *net.UDPAddr) {
 	defer peersMu.RUnlock()
 	peer, ok := peersByAddr[src.String()]
 	if !ok || peer.disabled {
-		log.Println("Got keepalive from unexisting peer")
+		log.Println("Got keepalive from unexisting or disabled peer")
 		return
 	}
 
 	if _, err := parseEncrypted(peer, packet); err != nil {
-		log.Println("handleKeepAlive: " + err.Error())
+		log.Printf("handleKeepAlive: from %s: %s\n", src.String(), err.Error())
 		return
 	}
 
@@ -71,6 +71,7 @@ func handleConfirm(packet []byte, src *net.UDPAddr) {
 	}
 
 	if _, err := parseEncrypted(pend.peer, packet); err != nil {
+		log.Printf("handleConfirm: from %s: %s\n", src.String(), err.Error())
 		return
 	}
 
@@ -187,13 +188,13 @@ func handleHandshake(pkt []byte, src *net.UDPAddr) {
 
 func handleData(packet []byte, src *net.UDPAddr) {
 	peersMu.RLock()
-	defer peersMu.RUnlock()
 	peer, ok := peersByAddr[src.String()]
+	peersMu.RUnlock()
 	if !ok || peer.disabled {
 		return
 	}
 
-	if time.Since(peer.createdAt) > 5 * time.Minute {
+	if time.Since(peer.createdAt) > 6 * time.Minute {
 		log.Println("Peer session lasted longer than expected")
 		delete(peersByAddr, src.String())
 		delete(peersByIP, peer.virtualIP.String())
@@ -202,7 +203,7 @@ func handleData(packet []byte, src *net.UDPAddr) {
 
 	frame, err := parseEncrypted(peer, packet)
 	if err != nil {
-		log.Println("handleData: " + err.Error())
+		log.Printf("handleData: from %s: %s\n", src.String(), err.Error())
 		return
 	}
 
@@ -296,8 +297,8 @@ func parseEncrypted(peer *peer, packet []byte) ([]byte, error) {
 		return nil, fmt.Errorf("failed decrypting: %w", err)
 	}
 
-	if !peer.filter.ValidateNonce(binary.BigEndian.Uint64(nonce)) {
-		return nil, fmt.Errorf("invalid nonce")
+	if err := peer.filter.ValidateNonce(binary.BigEndian.Uint64(nonce)); err != nil {
+		return nil, err
 	}
 
 	return plaintext, nil

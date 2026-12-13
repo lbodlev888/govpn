@@ -77,6 +77,7 @@ func udpReadLoop(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case serverHelloChan <- append([]byte(nil), buf[:n]...):
+			default:
 			}
 			continue
 		case proto.MsgKeepAliveACK:
@@ -84,6 +85,7 @@ func udpReadLoop(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case keepAliveChan <- append([]byte(nil), buf[:n]...):
+			default:
 			}
 			continue
 		}
@@ -124,7 +126,7 @@ func tunReadLoop(ctx context.Context) {
 			continue
 		}
 
-		sendEncrypted(proto.MsgData, append([]byte(nil), packet[:plen]...))
+		sendEncrypted(proto.MsgData, packet[:plen])
 	}
 }
 
@@ -286,8 +288,8 @@ func parseEncrypted(expectedFlag byte, packet []byte) ([]byte, error) {
 		return nil, fmt.Errorf("failed decrypting: %w", err)
 	}
 
-	if !filter.ValidateNonce(binary.BigEndian.Uint64(nonce)) {
-		return nil, fmt.Errorf("invalid nonce")
+	if err := filter.ValidateNonce(binary.BigEndian.Uint64(nonce)); err != nil {
+		return nil, err
 	}
 
 	return plaintext, nil
