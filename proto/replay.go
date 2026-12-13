@@ -1,12 +1,20 @@
 package proto
 
-import "sync"
+import (
+	"errors"
+	"sync"
+)
 
 const (
 	wordBits   = 64
 	wordCount  = 128
 	totalBits  = wordBits * wordCount
 	windowSize = totalBits - wordBits
+)
+
+var (
+	PacketAlreadySeen = errors.New("replayed packet")
+	PacketTooOld = errors.New("packet too old")
 )
 
 type Filter struct {
@@ -22,14 +30,14 @@ func (f *Filter) Reset() {
 	clear(f.bitmap[:])
 }
 
-func (f *Filter) ValidateNonce(seq uint64) bool {
+func (f *Filter) ValidateNonce(seq uint64) error {
 	f.lastNonceInMu.Lock()
 	defer f.lastNonceInMu.Unlock()
 
 	seq++
 
 	if seq+windowSize < f.lastNonceIn {
-		return false
+		return PacketTooOld
 	}
 
 	if seq > f.lastNonceIn {
@@ -48,9 +56,9 @@ func (f *Filter) ValidateNonce(seq uint64) bool {
 	mask := uint64(1) << bit
 
 	if f.bitmap[word]&mask != 0 {
-		return false
+		return PacketAlreadySeen
 	}
 
 	f.bitmap[word] |= mask
-	return true
+	return nil
 }
