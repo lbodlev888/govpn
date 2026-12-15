@@ -1,8 +1,8 @@
 package crypto
 
 import (
-	"crypto/ed25519"
 	"crypto/hkdf"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
@@ -12,13 +12,17 @@ import (
 	"github.com/lbodlev888/govpn/proto"
 )
 
+var (
+	MldsaParams = mldsa.MLDSA65()
+)
+
 func GeneratePrivate() (string, error) {
-	_, sk, err := ed25519.GenerateKey(nil)
+	sk, err := mldsa.GenerateKey(MldsaParams)
 	if err != nil {
 		return "", fmt.Errorf("could not generate decaps key: %w", err)
 	}
 
-	return base64.StdEncoding.EncodeToString(sk.Seed()), nil
+	return base64.StdEncoding.EncodeToString(sk.Bytes()), nil
 }
 
 func GetPublicKey(privKey string) (string, error) {
@@ -26,58 +30,52 @@ func GetPublicKey(privKey string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("invalid input private key: %w", err)
 	}
-	if len(seed) != ed25519.SeedSize {
-		return "", fmt.Errorf("invalid input size, should be %d", ed25519.SeedSize)
+
+	sk, err := mldsa.NewPrivateKey(MldsaParams, seed)
+	if err != nil {
+		return "", fmt.Errorf("invalid private key: %w", err)
 	}
-	sk := ed25519.NewKeyFromSeed(seed)
-	pk, ok := sk.Public().(ed25519.PublicKey)
-	if !ok {
-		return "", fmt.Errorf("failed to extract public key")
-	}
-	return base64.StdEncoding.EncodeToString(pk), nil
+
+	return base64.StdEncoding.EncodeToString(sk.PublicKey().Bytes()), nil
 }
 
-func ParsePrivateKey(privKey string) (ed25519.PrivateKey, error) {
+func ParsePrivateKey(privKey string) (*mldsa.PrivateKey, error) {
 	seed, err := base64.StdEncoding.DecodeString(privKey)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode private key: %w", err)
 	}
 
-	if len(seed) != ed25519.SeedSize {
-		return nil, fmt.Errorf("invalid input size, should be %d", ed25519.SeedSize)
-	}
-
-	return ed25519.NewKeyFromSeed(seed), nil
+	return mldsa.NewPrivateKey(MldsaParams, seed)
 }
 
-func ParsePublicKey(pubKey string) (ed25519.PublicKey, error) {
+func ParsePublicKey(pubKey string) (*mldsa.PublicKey, error) {
 	pk, err := base64.StdEncoding.DecodeString(pubKey)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode public key: %w", err)
 	}
 
-	if len(pk) != ed25519.PublicKeySize {
+	if len(pk) != MldsaParams.PublicKeySize() {
 		return nil, fmt.Errorf("invalid public key size")
 	}
 
-	return ed25519.PublicKey(pk), nil
+	return mldsa.NewPublicKey(MldsaParams, pk)
 }
 
 func DeriveEncryptionKey(material, salt []byte, infoString string, length int) ([]byte, error) {
 	return hkdf.Key(sha256.New, material, salt, infoString, length)
 }
 
-func SignClientHello(privKey ed25519.PrivateKey, h *proto.ClientHello) error {
+func SignClientHello(privKey *mldsa.PrivateKey, h *proto.ClientHello) error {
 	h.Timestamp = make([]byte, proto.TimestampLen)
 	binary.BigEndian.PutUint64(h.Timestamp, uint64(time.Now().Unix()))
 
-	payloadLen := len(h.Name) + proto.MLKEM768EncapsLen + proto.TimestampLen
+	payloadLen := len(h.Name) + proto.MlkemEncapsLen + proto.TimestampLen
 	payload := make([]byte, 0, payloadLen)
 	payload = append(payload, h.Name...)
 	payload = append(payload, h.EncapsKey...)
 	payload = append(payload, h.Timestamp...)
 
-	signature, err := privKey.Sign(nil, payload, &ed25519.Options{Context: "clientHello"})
+	signature, err := privKey.Sign(nil, payload, nil)
 	if err != nil {
 		return fmt.Errorf("failed to sign client hello: %w", err)
 	}
@@ -85,11 +83,11 @@ func SignClientHello(privKey ed25519.PrivateKey, h *proto.ClientHello) error {
 	return nil
 }
 
-func SignServerHello(privKey ed25519.PrivateKey, h *proto.ServerHello) error {
-	payload := make([]byte, 0, proto.MLKEM768CiphertextLen)
+func SignServerHello(privKey *mldsa.PrivateKey, h *proto.ServerHello) error {
+	payload := make([]byte, 0, proto.MlkemCiphertextLen)
 	payload = append(payload, h.Ciphertext...)
 
-	signature, err := privKey.Sign(nil, payload, &ed25519.Options{Context: "serverHello"})
+	signature, err := privKey.Sign(nil, payload, nil)
 	if err != nil {
 		return fmt.Errorf("failed to sign server hello: %w", err)
 	}
@@ -97,20 +95,20 @@ func SignServerHello(privKey ed25519.PrivateKey, h *proto.ServerHello) error {
 	return nil
 }
 
-func CheckClientHello(pubKey ed25519.PublicKey, payload []byte, h *proto.ClientHello) bool {
+func CheckClientHello(pubKey *mldsa.PublicKey, payload []byte, h *proto.ClientHello) bool {
 	timestamp := int64(binary.BigEndian.Uint64(h.Timestamp))
 	diff := time.Now().Unix() - timestamp
 	if diff < 0 {
 		diff *= -1
 	}
 
-	payloadLen := len(h.Name) + proto.MLKEM768EncapsLen + proto.TimestampLen
+	payloadLen := len(h.Name) + proto.MlkemEncapsLen + proto.TimestampLen
 
-	status := diff < 2 && ed25519.VerifyWithOptions(pubKey, payload[2:2+payloadLen], h.Signature, &ed25519.Options{Context: "clientHello"}) == nil
+	status := diff < 2 && mldsa.Verify(pubKey, payload[2:2+payloadLen], h.Signature, nil) == nil
 
 	return status
 }
 
-func CheckServerHello(pubKey ed25519.PublicKey, h proto.ServerHello) bool {
-	return ed25519.VerifyWithOptions(pubKey, h.Ciphertext, h.Signature, &ed25519.Options{Context: "serverHello"}) == nil
+func CheckServerHello(pubKey *mldsa.PublicKey, h proto.ServerHello) bool {
+	return mldsa.Verify(pubKey, h.Ciphertext, h.Signature, nil) == nil
 }
