@@ -2,11 +2,12 @@ package server
 
 import (
 	"context"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net"
+	"strings"
 	"sync"
 
 	"github.com/lbodlev888/govpn/config"
@@ -16,7 +17,7 @@ import (
 )
 
 const (
-	buffersize = 2048
+	buffersize = 8192
 )
 
 var (
@@ -26,7 +27,7 @@ var (
 	allowedPeersMu sync.RWMutex
 	allowedPeers   = make(map[string]config.PeerConfig) //key is name of peer
 	wg             sync.WaitGroup
-	privKey        ed25519.PrivateKey
+	privKey        *mldsa.PrivateKey
 	iface          *water.Interface
 	udpConn        *net.UDPConn
 	cfg            *config.ServerConfig
@@ -85,7 +86,7 @@ func NewPeer(peer config.PeerConfig) error {
 	defer allowedPeersMu.Unlock()
 
 	if err := checkPublicKey(peer.PublicKey); err != nil {
-		return fmt.Errorf("NewPeer: invalid encapsulation key: %w", err)
+		return fmt.Errorf("NewPeer: invalid public key: %w", err)
 	}
 
 	allowedPeers[peer.Name] = peer

@@ -2,7 +2,7 @@ package client
 
 import (
 	"context"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"fmt"
 	"log"
 	"net"
@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	buffersize       = 2048
+	buffersize       = 8192
 	sessionTimeout = 5 * time.Minute
 )
 
@@ -34,8 +34,8 @@ var (
 	serverAddr      *net.UDPAddr
 	conn            *net.UDPConn
 	cfg             *config.PeerConfig
-	privKey         ed25519.PrivateKey
-	pubKey          ed25519.PublicKey
+	privKey         *mldsa.PrivateKey
+	pubKey          *mldsa.PublicKey
 	filter          proto.Filter
 	endpointAddr	string
 )

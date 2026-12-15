@@ -1,9 +1,14 @@
 package server
 
 import (
-	"crypto/ed25519"
 	"encoding/base64"
 	"fmt"
+
+	"github.com/lbodlev888/govpn/crypto"
+)
+
+var (
+	pkSize = crypto.MldsaParams.PublicKeySize()
 )
 
 func loadAllowedPeers() error {
@@ -28,7 +33,7 @@ func checkPublicKey(pubKey string) error {
 		return fmt.Errorf("invalid public key: %w", err)
 	}
 
-	if len(pk) != ed25519.PublicKeySize {
+	if len(pk) != pkSize {
 		return fmt.Errorf("public key has invalid size")
 	}
 
