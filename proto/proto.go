@@ -1,6 +1,10 @@
 package proto
 
-import "fmt"
+import (
+	"crypto/mldsa"
+	"crypto/mlkem"
+	"fmt"
+)
 
 const (
 	MsgClientHello byte = iota + 1
@@ -10,13 +14,15 @@ const (
 	MsgKeepAliveACK
 	MsgClientConfirm
 
-	// ML-KEM-768 ciphertext length (fixed).
-	MLKEM768CiphertextLen = 1088
-	MLKEM768EncapsLen     = 1184
-	ED25519SignatureSize  = 64
-	TimestampLen          = 8
+	TimestampLen        = 8
 
-	MaxNameLen = 255
+	MaxNameLen          = 255
+)
+
+var (
+	mldsaSignatureSize = mldsa.MLDSA65().SignatureSize()
+	MlkemCiphertextLen = mlkem.CiphertextSize768
+	MlkemEncapsLen     = mlkem.EncapsulationKeySize768
 )
 
 type ClientHello struct {
@@ -35,17 +41,17 @@ func EncodeClientHello(h ClientHello) ([]byte, error) {
 	if len(h.Name) == 0 || len(h.Name) > MaxNameLen {
 		return nil, fmt.Errorf("invalid name length %d", len(h.Name))
 	}
-	if len(h.Signature) != ED25519SignatureSize {
+	if len(h.Signature) != mldsaSignatureSize {
 		return nil, fmt.Errorf("invalid signature length %d", len(h.Signature))
 	}
-	if len(h.EncapsKey) != MLKEM768EncapsLen {
+	if len(h.EncapsKey) != MlkemEncapsLen {
 		return nil, fmt.Errorf("invalid public data length %d", len(h.EncapsKey))
 	}
 	if len(h.Timestamp) != TimestampLen {
 		return nil, fmt.Errorf("invalid timestamp length %d", len(h.Timestamp))
 	}
 
-	buf := make([]byte, 0, 2+len(h.Name)+MLKEM768EncapsLen+TimestampLen+ED25519SignatureSize)
+	buf := make([]byte, 0, 2+len(h.Name)+MlkemEncapsLen+TimestampLen+mldsaSignatureSize)
 	buf = append(buf, MsgClientHello)
 	buf = append(buf, byte(len(h.Name)))
 	buf = append(buf, h.Name...)
@@ -56,7 +62,7 @@ func EncodeClientHello(h ClientHello) ([]byte, error) {
 }
 
 func DecodeClientHello(buf []byte) (ClientHello, error) {
-	if len(buf) < 1258 || buf[0] != MsgClientHello { //minimal clientHello has to be at least 1258 cause of 2 + timestamp + signature + encaps key
+	if buf[0] != MsgClientHello {
 		return ClientHello{}, fmt.Errorf("not a clientHello")
 	}
 	nameLen := int(buf[1])
@@ -64,38 +70,38 @@ func DecodeClientHello(buf []byte) (ClientHello, error) {
 		return ClientHello{}, fmt.Errorf("client name is empty")
 	}
 
-	if len(buf) != 2+nameLen+MLKEM768EncapsLen+TimestampLen+ED25519SignatureSize {
-		return ClientHello{}, fmt.Errorf("malformed ClientHello: got %d bytes", len(buf))
+	if len(buf) != 2+nameLen+MlkemEncapsLen+TimestampLen+mldsaSignatureSize {
+		return ClientHello{}, fmt.Errorf("malformed ClientHello: got %d bytes, should be %d", len(buf), 2+nameLen+MlkemEncapsLen+TimestampLen+mldsaSignatureSize)
 	}
 	return ClientHello{
 		Name:      string(buf[2 : 2+nameLen]),
-		EncapsKey: append([]byte(nil), buf[2+nameLen:2+nameLen+MLKEM768EncapsLen]...),
-		Timestamp: append([]byte(nil), buf[2+nameLen+MLKEM768EncapsLen:2+nameLen+MLKEM768EncapsLen+TimestampLen]...),
-		Signature: append([]byte(nil), buf[2+nameLen+MLKEM768EncapsLen+TimestampLen:]...),
+		EncapsKey: append([]byte(nil), buf[2+nameLen:2+nameLen+MlkemEncapsLen]...),
+		Timestamp: append([]byte(nil), buf[2+nameLen+MlkemEncapsLen:2+nameLen+MlkemEncapsLen+TimestampLen]...),
+		Signature: append([]byte(nil), buf[2+nameLen+MlkemEncapsLen+TimestampLen:]...),
 	}, nil
 }
 
 func EncodeServerHello(h ServerHello) ([]byte, error) {
-	if len(h.Ciphertext) != MLKEM768CiphertextLen {
+	if len(h.Ciphertext) != MlkemCiphertextLen {
 		return nil, fmt.Errorf("invalid ciphertext length %d", len(h.Ciphertext))
 	}
-	if len(h.Signature) != ED25519SignatureSize {
+	if len(h.Signature) != mldsaSignatureSize {
 		return nil, fmt.Errorf("invalid signature length %d", len(h.Signature))
 	}
 
-	buf := make([]byte, 1+MLKEM768CiphertextLen+ED25519SignatureSize)
+	buf := make([]byte, 1+MlkemCiphertextLen+mldsaSignatureSize)
 	buf[0] = MsgServerHello
 	copy(buf[1:], h.Ciphertext)
-	copy(buf[1+MLKEM768CiphertextLen:], h.Signature)
+	copy(buf[1+MlkemCiphertextLen:], h.Signature)
 	return buf, nil
 }
 
 func DecodeServerHello(buf []byte) (ServerHello, error) {
-	if len(buf) != 1+MLKEM768CiphertextLen+ED25519SignatureSize || buf[0] != MsgServerHello {
+	if len(buf) != 1+MlkemCiphertextLen+mldsaSignatureSize || buf[0] != MsgServerHello {
 		return ServerHello{}, fmt.Errorf("malformed serverHello")
 	}
 	return ServerHello{
-		Ciphertext: append([]byte(nil), buf[1:1+MLKEM768CiphertextLen]...),
-		Signature:  append([]byte(nil), buf[1+MLKEM768CiphertextLen:]...),
+		Ciphertext: append([]byte(nil), buf[1:1+MlkemCiphertextLen]...),
+		Signature:  append([]byte(nil), buf[1+MlkemCiphertextLen:]...),
 	}, nil
 }
