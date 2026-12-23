@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"strings"
@@ -24,7 +25,7 @@ const (
 )
 
 var (
-	iface           *water.Interface
+	iface           io.ReadWriteCloser
 	s2cKey, c2sKey  atomic.Pointer[[crypto.KeySize]byte]
 	lastNonceOut    atomic.Uint64
 	rehandshakeChan chan struct{}
@@ -39,7 +40,9 @@ var (
 	endpointAddr	string
 )
 
-func Init(config config.PeerConfig) error {
+//If you have an existing tun then pass it as the second variable.
+//To use it in the normal way (the lib creates its own tun) pass nil to tun interface
+func Init(config config.PeerConfig, tun io.ReadWriteCloser) error {
 	rehandshakeChan = make(chan struct{}, 1)
 	serverHelloChan = make(chan []byte, 1)
 	keepAliveChan = make(chan []byte, 1)
@@ -49,29 +52,15 @@ func Init(config config.PeerConfig) error {
 		return fmt.Errorf("init: missing endpoint")
 	}
 
+	if tun == nil {
+		if err := initTUN(config); err != nil {
+			return err
+		}
+	} else {
+		iface = tun
+	}
+
 	var err error
-	iface, err = tunif.SetupInterface(config.Address)
-	if err != nil {
-		return fmt.Errorf("could not create tun interface: %w", err)
-	}
-
-	if err := tunif.SetupRoutes(iface.Name(), config.Routes); err != nil {
-		return fmt.Errorf("could not add routes: %w", err)
-	}
-
-	if config.FullTunnel {
-		endpoint, _, found := strings.Cut(config.Endpoint, ":")
-		if !found {
-			return fmt.Errorf("init: invalid endpoint: should be <address>:<port>")
-		}
-		endpointAddr = endpoint
-
-		if err := tunif.SetupFullTunnel(endpoint, iface.Name()); err != nil {
-			_ = tunif.ClearFullTunnel(endpoint)
-			return fmt.Errorf("init: failed to setup full tunnel: %w", err)
-		}
-	}
-
 	privKey, err = crypto.ParsePrivateKey(config.PrivateKey)
 	if err != nil {
 		return fmt.Errorf("could not import private key: %w", err)
@@ -150,4 +139,36 @@ func Run(ctx context.Context) {
 	})
 
 	wg.Wait()
+}
+
+func initTUN(cfg config.PeerConfig) error {
+	var err error
+	iface, err = tunif.SetupInterface(cfg.Address)
+	if err != nil {
+		return fmt.Errorf("could not create tun interface: %w", err)
+	}
+
+	waterIface, ok := iface.(*water.Interface)
+	if !ok {
+		return fmt.Errorf("could not obtain tun interface")
+	}
+
+	if err := tunif.SetupRoutes(waterIface.Name(), cfg.Routes); err != nil {
+		return fmt.Errorf("could not add routes: %w", err)
+	}
+
+	if cfg.FullTunnel {
+		endpoint, _, found := strings.Cut(cfg.Endpoint, ":")
+		if !found {
+			return fmt.Errorf("init: invalid endpoint: should be <address>:<port>")
+		}
+		endpointAddr = endpoint
+
+		if err := tunif.SetupFullTunnel(endpoint, waterIface.Name()); err != nil {
+			_ = tunif.ClearFullTunnel(endpoint)
+			return fmt.Errorf("init: failed to setup full tunnel: %w", err)
+		}
+	}
+
+	return nil
 }
