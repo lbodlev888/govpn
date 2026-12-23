@@ -11,7 +11,6 @@ import (
 
 	"github.com/lbodlev888/govpn/crypto"
 	"github.com/lbodlev888/govpn/proto"
-	"golang.org/x/crypto/chacha20poly1305"
 )
 
 func keepaliveLoop(ctx context.Context) {
@@ -209,21 +208,21 @@ func rehandshakeLoop(ctx context.Context) {
 			continue
 		}
 
-		c2s, err := crypto.DeriveEncryptionKey(sharedSecret, nil, "c2s_" + cfg.Name, chacha20poly1305.KeySize)
+		c2s, err := crypto.DeriveEncryptionKey(sharedSecret, nil, "c2s_" + cfg.Name, crypto.KeySize)
 		if err != nil {
 			log.Println("Could not derive encryption key: " + err.Error())
 			continue
 		}
-		var k1 [chacha20poly1305.KeySize]byte
+		var k1 [crypto.KeySize]byte
 		copy(k1[:], c2s)
 		c2sKey.Store(&k1)
 
-		s2c, err := crypto.DeriveEncryptionKey(sharedSecret, nil, "s2c_" + cfg.Name, chacha20poly1305.KeySize)
+		s2c, err := crypto.DeriveEncryptionKey(sharedSecret, nil, "s2c_" + cfg.Name, crypto.KeySize)
 		if err != nil {
 			log.Println("Could not derive encryption key: " + err.Error())
 			continue
 		}
-		var k2 [chacha20poly1305.KeySize]byte
+		var k2 [crypto.KeySize]byte
 		copy(k2[:], s2c)
 		s2cKey.Store(&k2)
 
@@ -246,19 +245,19 @@ func sendEncrypted(messageType byte, packet []byte) {
 		return
 	}
 
-	cipher, err := chacha20poly1305.New(key[:])
+	nonce := make([]byte, crypto.NonceSize)
+	binary.BigEndian.PutUint64(nonce, lastNonceOut.Add(1))
+
+	out := make([]byte, 1 + crypto.NonceSize + len(packet) + crypto.TagSize)
+	out[0] = messageType
+	copy(out[1:13], nonce)
+	ct, err := crypto.Encrypt(key[:], nonce, packet, out[:13])
 	if err != nil {
-		log.Println("Failed to init cipher: " + err.Error())
+		log.Println("sendEncrypted: failed encrypting the packet: " + err.Error())
 		return
 	}
 
-	nonce := make([]byte, chacha20poly1305.NonceSize)
-	binary.BigEndian.PutUint64(nonce, lastNonceOut.Add(1))
-
-	out := make([]byte, 1, 1+chacha20poly1305.NonceSize+len(packet)+chacha20poly1305.Overhead)
-	out[0] = messageType
-	out = append(out, nonce...)
-	out = cipher.Seal(out, nonce, packet, out[:13])
+	copy(out[13:], ct)
 
 	if _, err := conn.WriteToUDP(out, serverAddr); err != nil {
 		log.Println("Failed to send to server: " + err.Error())
@@ -266,24 +265,19 @@ func sendEncrypted(messageType byte, packet []byte) {
 }
 
 func parseEncrypted(expectedFlag byte, packet []byte) ([]byte, error) {
-	if len(packet) < 1 + chacha20poly1305.NonceSize + chacha20poly1305.Overhead || packet[0] != expectedFlag {
+	if len(packet) < 1 + crypto.NonceSize + crypto.TagSize || packet[0] != expectedFlag {
 		return nil, fmt.Errorf("invalid packet: too small or header mismatch")
 	}
 
-	s2c := s2cKey.Load()
-	if s2c == nil {
+	key := s2cKey.Load()
+	if key == nil {
 		return nil, fmt.Errorf("session not initialized")
 	}
 
-	nonce := packet[1:1+chacha20poly1305.NonceSize]
-	ciphertext := packet[1+chacha20poly1305.NonceSize:]
+	nonce := packet[1:1+crypto.NonceSize]
+	ciphertext := packet[1+crypto.NonceSize:]
 
-	cipher, err := chacha20poly1305.New(s2c[:])
-	if err != nil {
-		return nil, fmt.Errorf("failed to init cipher: %w", err)
-	}
-
-	plaintext, err := cipher.Open(nil, nonce, ciphertext, packet[:13])
+	plaintext, err := crypto.Decrypt(key[:], nonce, ciphertext, packet[:13])
 	if err != nil {
 		return nil, fmt.Errorf("failed decrypting: %w", err)
 	}
