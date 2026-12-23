@@ -16,7 +16,6 @@ import (
 	"github.com/lbodlev888/govpn/proto"
 	"github.com/lbodlev888/govpn/tunif"
 	"github.com/songgao/water"
-	"golang.org/x/crypto/chacha20poly1305"
 )
 
 const (
@@ -26,7 +25,7 @@ const (
 
 var (
 	iface           *water.Interface
-	s2cKey, c2sKey  atomic.Pointer[[chacha20poly1305.KeySize]byte]
+	s2cKey, c2sKey  atomic.Pointer[[crypto.KeySize]byte]
 	lastNonceOut    atomic.Uint64
 	rehandshakeChan chan struct{}
 	serverHelloChan chan []byte

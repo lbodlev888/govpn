@@ -11,7 +11,6 @@ import (
 
 	"github.com/lbodlev888/govpn/crypto"
 	"github.com/lbodlev888/govpn/proto"
-	"golang.org/x/crypto/chacha20poly1305"
 )
 
 func readFromPeers(ctx context.Context) {
@@ -151,13 +150,13 @@ func handleHandshake(pkt []byte, src *net.UDPAddr) {
 		return
 	}
 
-	c2sKey, err := crypto.DeriveEncryptionKey(sharedKey, nil, "c2s_" + peerCfg.Name, chacha20poly1305.KeySize)
+	c2sKey, err := crypto.DeriveEncryptionKey(sharedKey, nil, "c2s_" + peerCfg.Name, crypto.KeySize)
 	if err != nil {
 		log.Println("Failed to derive c2s encryption key: " + err.Error())
 		return
 	}
 
-	s2cKey, err := crypto.DeriveEncryptionKey(sharedKey, nil, "s2c_" + peerCfg.Name, chacha20poly1305.KeySize)
+	s2cKey, err := crypto.DeriveEncryptionKey(sharedKey, nil, "s2c_" + peerCfg.Name, crypto.KeySize)
 	if err != nil {
 		log.Println("Failed to derive s2c encryption key: " + err.Error())
 		return
@@ -259,20 +258,20 @@ func readFromIface(ctx context.Context) {
 	}
 }
 
-func sendEncrypted(peer *peer, messageType byte, frame []byte) {
-	cipher, err := chacha20poly1305.New(peer.s2cKey)
-	if err != nil {
-		log.Println("Failed to init cipher: " + err.Error())
-		return
-	}
-
-	nonce := make([]byte, chacha20poly1305.NonceSize)
+func sendEncrypted(peer *peer, messageType byte, packet []byte) {
+	nonce := make([]byte, crypto.NonceSize)
 	binary.BigEndian.PutUint64(nonce, peer.lastNonceOut.Add(1))
 
-	out := make([]byte, 1, 1+chacha20poly1305.NonceSize+len(frame)+chacha20poly1305.Overhead)
+	out := make([]byte, 1 + crypto.NonceSize + len(packet) + crypto.TagSize)
 	out[0] = messageType
-	out = append(out, nonce...)
-	out = cipher.Seal(out, nonce, frame, out[:13])
+	copy(out[1:13], nonce)
+
+	ciphertext, err := crypto.Encrypt(peer.s2cKey, nonce, packet, out[:13])
+	if err != nil {
+		log.Println("Failed to encrypt: " + err.Error())
+		return
+	}
+	copy(out[13:], ciphertext)
 
 	if _, err := udpConn.WriteToUDP(out, peer.addr); err != nil {
 		log.Println("Failed to send to peer " + peer.addr.String() + ": " + err.Error())
@@ -280,19 +279,14 @@ func sendEncrypted(peer *peer, messageType byte, frame []byte) {
 }
 
 func parseEncrypted(peer *peer, packet []byte) ([]byte, error) {
-	if len(packet) < 1 + chacha20poly1305.NonceSize {
+	if len(packet) < 1 + crypto.NonceSize {
 		return nil, fmt.Errorf("packet too small")
 	}
 
-	nonce := packet[1:1 + chacha20poly1305.NonceSize]
-	ciphertext := packet[1 + chacha20poly1305.NonceSize:]
+	nonce := packet[1:1 + crypto.NonceSize]
+	ciphertext := packet[1 + crypto.NonceSize:]
 
-	cipher, err := chacha20poly1305.New(peer.c2sKey)
-	if err != nil {
-		return nil, fmt.Errorf("failed to init cipher: %w", err)
-	}
-
-	plaintext, err := cipher.Open(nil, nonce, ciphertext, packet[:13])
+	plaintext, err := crypto.Decrypt(peer.c2sKey, nonce, ciphertext, packet[:13])
 	if err != nil {
 		return nil, fmt.Errorf("failed decrypting: %w", err)
 	}
