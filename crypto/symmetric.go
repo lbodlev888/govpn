@@ -1,10 +1,11 @@
 package crypto
 
 import (
-	"crypto/sha3"
 	"crypto/subtle"
 	"encoding/binary"
 	"errors"
+
+	"github.com/zeebo/blake3"
 )
 
 const (
@@ -16,18 +17,18 @@ const (
 var ErrAuth = errors.New("crypto: authentication failed")
 
 func deriveKeys(key, nonce []byte) (encKey, macKey []byte) {
-	h := sha3.NewSHAKE256()
+	h := blake3.New()
 	h.Write([]byte("v1 keys"))
 	h.Write(key)
 	h.Write(nonce)
 	okm := make([]byte, 64)
-	h.Read(okm)
+	h.Digest().Read(okm)
 
 	return okm[:32], okm[32:]
 }
 
 func tag(macKey, aad, ciphertext []byte) []byte {
-	h := sha3.NewSHAKE256()
+	h := blake3.New()
 	h.Write([]byte("v1 tag"))
 	h.Write(macKey)
 	var l [8]byte
@@ -37,15 +38,16 @@ func tag(macKey, aad, ciphertext []byte) []byte {
 	h.Write(ciphertext)
 
 	tag := make([]byte, TagSize)
-	h.Read(tag)
+	h.Digest().Read(tag)
 	return tag
 }
 
 func keystreamXOR(encKey, dst, src []byte) {
-	h := sha3.NewSHAKE256()
+	h := blake3.New()
+
 	h.Write([]byte("v1 stream"))
 	h.Write(encKey)
-	h.Read(dst)
+	h.Digest().Read(dst)
 	subtle.XORBytes(dst, dst, src)
 }
 
