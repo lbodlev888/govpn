@@ -46,6 +46,8 @@ const (
 	Handshaking State = "handshaking"
 	ServerTimeout State = "ServerHello Timeout"
 	Connected State = "Connected"
+	Unreachable State = "Network unreachable"
+	HandshakeFailed State = "Handshake failed"
 )
 
 //If you have an existing tun then pass it as the second variable.

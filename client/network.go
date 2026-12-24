@@ -178,6 +178,7 @@ func rehandshakeLoop(ctx context.Context, tunnelStatus chan <-State) {
 
 		if _, err := conn.WriteTo(clientHelloBytes, serverAddr); err != nil {
 			log.Println("Failed to send ClientHello: " + err.Error())
+			tunnelStatus <- Unreachable
 			<-time.After(5 * time.Second)
 			continue
 		}
@@ -196,17 +197,20 @@ func rehandshakeLoop(ctx context.Context, tunnelStatus chan <-State) {
 		serverHello, err := proto.DecodeServerHello(respBuf)
 		if err != nil {
 			log.Println("Invalid ServerHello: " + err.Error())
+			tunnelStatus <- HandshakeFailed
 			continue
 		}
 
 		if !crypto.CheckServerHello(pubKey, serverHello) {
 			log.Println("Invalid signature from server")
+			tunnelStatus <- HandshakeFailed
 			continue
 		}
 
 		sharedSecret, err := ephemeralMLKEM.Decapsulate(serverHello.Ciphertext)
 		if err != nil {
 			log.Println("Could not decapsulate ServerHello: " + err.Error())
+			tunnelStatus <- HandshakeFailed
 			continue
 		}
 
