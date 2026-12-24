@@ -252,7 +252,13 @@ func sendEncrypted(messageType byte, packet []byte) {
 	out[0] = messageType
 	copy(out[1:13], nonce)
 
-	ciphertext, err := crypto.Encrypt(key[:], nonce, packet, out[:13])
+	cipher, err := crypto.NewCipher(key[:])
+	if err != nil {
+		log.Println("Failed to init blake3 cipher: " + err.Error())
+		return
+	}
+
+	ciphertext, err := cipher.Encrypt(nonce, packet, out[:13])
 	if err != nil {
 		log.Println("Failed to encrypt: " + err.Error())
 		return
@@ -278,7 +284,12 @@ func parseEncrypted(expectedFlag byte, packet []byte) ([]byte, error) {
 	nonce := packet[1:1+crypto.NonceSize]
 	ciphertext := packet[1+crypto.NonceSize:]
 
-	plaintext, err := crypto.Decrypt(key[:], nonce, ciphertext, packet[:13])
+	cipher, err := crypto.NewCipher(key[:])
+	if err != nil {
+		return nil, fmt.Errorf("failed to init cipher: %w", err)
+	}
+
+	plaintext, err := cipher.Decrypt(nonce, ciphertext, packet[:13])
 	if err != nil {
 		return nil, fmt.Errorf("failed decrypting: %w", err)
 	}

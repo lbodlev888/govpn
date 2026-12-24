@@ -14,60 +14,88 @@ const (
 	TagSize = 16
 )
 
-var ErrAuth = errors.New("crypto: authentication failed")
+var (
+	ErrAuth = errors.New("crypto: authentication failed")
+	ErrInvalidKeyLength = errors.New("crypto: invalid key length")
+)
 
-func deriveKeys(key, nonce []byte) (encKey, macKey []byte) {
+type Cipher struct {
+	hEnc, hTag *blake3.Hasher
+}
+
+func NewCipher(key []byte) (*Cipher, error) {
+	if len(key) != KeySize {
+		return nil, ErrInvalidKeyLength
+	}
+
+	encKey, macKey := deriveKeys(key)
+
+	hEnc, err := blake3.NewKeyed(encKey)
+	if err != nil {
+		return nil, err
+	}
+
+	hTag, err := blake3.NewKeyed(macKey)
+	if err != nil {
+		return nil, err
+	}
+
+	c := &Cipher{
+		hEnc: hEnc,
+		hTag: hTag,
+	}
+
+	return c, nil
+}
+
+func deriveKeys(key []byte) (encKey, macKey []byte) {
 	h := blake3.New()
-	h.Write([]byte("v1 keys"))
+	h.WriteString("v1 keys")
 	h.Write(key)
-	h.Write(nonce)
 	okm := make([]byte, 64)
 	h.Digest().Read(okm)
 
 	return okm[:32], okm[32:]
 }
 
-func tag(macKey, aad, ciphertext []byte) []byte {
-	h := blake3.New()
-	h.Write([]byte("v1 tag"))
-	h.Write(macKey)
-	var l [8]byte
-	binary.BigEndian.PutUint64(l[:], uint64(len(aad)))
-	h.Write(l[:])
-	h.Write(aad)
-	h.Write(ciphertext)
+func (c *Cipher) tag(nonce, aad, ciphertext []byte) []byte {
+	c.hTag.WriteString("v1 tag")
+	c.hTag.Write(nonce)
+	l := make([]byte, 8)
+	binary.BigEndian.PutUint64(l, uint64(len(aad)))
+	c.hTag.Write(l)
+	c.hTag.Write(aad)
+	c.hTag.Write(ciphertext)
 
 	tag := make([]byte, TagSize)
-	h.Digest().Read(tag)
+	c.hTag.Digest().Read(tag)
+	c.hTag.Reset()
 	return tag
 }
 
-func keystreamXOR(encKey, dst, src []byte) {
-	h := blake3.New()
-
-	h.Write([]byte("v1 stream"))
-	h.Write(encKey)
-	h.Digest().Read(dst)
+func (c *Cipher) keystreamXOR(nonce, dst, src []byte) {
+	c.hEnc.WriteString("v1 stream")
+	c.hEnc.Write(nonce)
+	c.hEnc.Digest().Read(dst)
+	c.hEnc.Reset()
 	subtle.XORBytes(dst, dst, src)
 }
 
-func Encrypt(key, nonce, plaintext, aad []byte) ([]byte, error) {
-	if len(key) != KeySize || len(nonce) != NonceSize {
+func (c *Cipher) Encrypt(nonce, plaintext, aad []byte) ([]byte, error) {
+	if len(nonce) != NonceSize {
 		return nil, errors.New("crypto: bad key size or nonce size")
 	}
 
-	encKey, macKey := deriveKeys(key, nonce)
-
 	out := make([]byte, len(plaintext) + TagSize)
 	ciphertext := out[:len(plaintext)]
-	keystreamXOR(encKey, ciphertext, plaintext)
-	copy(out[len(plaintext):], tag(macKey, aad, ciphertext))
+	c.keystreamXOR(nonce, ciphertext, plaintext)
+	copy(out[len(plaintext):], c.tag(nonce, aad, ciphertext))
 
 	return out, nil
 }
 
-func Decrypt(key, nonce, ciphertext, aad []byte) ([]byte, error) {
-	if len(key) != KeySize || len(nonce) != NonceSize {
+func (c *Cipher) Decrypt(nonce, ciphertext, aad []byte) ([]byte, error) {
+	if len(nonce) != NonceSize {
 		return nil, errors.New("crypto: bad key size or nonce size")
 	}
 
@@ -75,17 +103,15 @@ func Decrypt(key, nonce, ciphertext, aad []byte) ([]byte, error) {
 		return nil, errors.New("crypto: ciphertext too small")
 	}
 
-	encKey, macKey := deriveKeys(key, nonce)
-
 	ct := ciphertext[:len(ciphertext) - TagSize]
 	mac := ciphertext[len(ct):]
 
-	if subtle.ConstantTimeCompare(mac, tag(macKey, aad, ct)) != 1 {
+	if subtle.ConstantTimeCompare(mac, c.tag(nonce, aad, ct)) != 1 {
 		return nil, ErrAuth
 	}
 
 	plaintext := make([]byte, len(ct))
-	keystreamXOR(encKey, plaintext, ct)
+	c.keystreamXOR(nonce, plaintext, ct)
 
 	return plaintext, nil
 }
