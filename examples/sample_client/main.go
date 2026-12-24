@@ -76,7 +76,7 @@ func main() {
 			return
 		}
 
-		if err := client.Init(cfg); err != nil {
+		if err := client.Init(cfg, nil); err != nil {
 			log.Println("ownvpn client: failed to init: " + err.Error())
 			return
 		}
