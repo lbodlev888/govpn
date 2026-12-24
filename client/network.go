@@ -93,13 +93,13 @@ func udpReadLoop(ctx context.Context) {
 			continue
 		}
 
-		frame, err := parseEncrypted(proto.MsgData, buf[:n])
+		packet, err := parseEncrypted(proto.MsgData, buf[:n])
 		if err != nil {
 			log.Println("Failed parsing encrypted packet: " + err.Error())
 			continue
 		}
 
-		_, _ = iface.Write(frame)
+		_, _ = iface.Write(packet)
 	}
 }
 

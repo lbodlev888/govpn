@@ -195,23 +195,25 @@ func handleData(packet []byte, src *net.UDPAddr) {
 
 	if time.Since(peer.createdAt) > 6 * time.Minute {
 		log.Println("Peer session lasted longer than expected")
+		peersMu.Lock()
 		delete(peersByAddr, src.String())
 		delete(peersByIP, peer.virtualIP.String())
+		peersMu.Unlock()
 		return
 	}
 
-	frame, err := parseEncrypted(peer, packet)
+	packet, err := parseEncrypted(peer, packet)
 	if err != nil {
 		log.Printf("handleData: from %s: %s\n", src.String(), err.Error())
 		return
 	}
 
-	if len(frame) < 20 || frame[0] >> 4 != 4 {
+	if len(packet) < 20 || packet[0] >> 4 != 4 {
 		return
 	}
 
-	dstIP := net.IP(frame[16:20]).String()
-	srcIP := net.IP(frame[12:16])
+	dstIP := net.IP(packet[16:20]).String()
+	srcIP := net.IP(packet[12:16])
 
 	if !srcIP.Equal(peer.virtualIP) {
 		log.Printf("handleData: forgedIP from %s pretending to be %s\n", peer.virtualIP.String(), srcIP.String())
@@ -222,11 +224,11 @@ func handleData(packet []byte, src *net.UDPAddr) {
 	dstPeer, ok := peersByIP[dstIP]
 	peersMu.RUnlock()
 	if !ok {
-		_, _ = iface.Write(frame)
+		_, _ = iface.Write(packet)
 		return
 	}
 
-	sendEncrypted(dstPeer, proto.MsgData, frame)
+	sendEncrypted(dstPeer, proto.MsgData, packet)
 }
 
 func readFromIface(ctx context.Context) {
