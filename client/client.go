@@ -40,6 +40,14 @@ var (
 	endpointAddr	string
 )
 
+type State string
+
+const (
+	Handshaking State = "handshaking"
+	ServerTimeout State = "ServerHello Timeout"
+	Connected State = "Connected"
+)
+
 //If you have an existing tun then pass it as the second variable.
 //To use it in the normal way (the lib creates its own tun) pass nil to tun interface
 func Init(config config.PeerConfig, tun io.ReadWriteCloser) error {
@@ -87,11 +95,11 @@ func Init(config config.PeerConfig, tun io.ReadWriteCloser) error {
 	return nil
 }
 
-func Run(ctx context.Context) {
+func Run(ctx context.Context, tunelStatus chan <-State) {
 	var wg sync.WaitGroup
 
 	wg.Go(func() {
-		rehandshakeLoop(ctx)
+		rehandshakeLoop(ctx, tunelStatus)
 		log.Println("1 exited")
 	})
 

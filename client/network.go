@@ -129,7 +129,7 @@ func tunReadLoop(ctx context.Context) {
 	}
 }
 
-func rehandshakeLoop(ctx context.Context) {
+func rehandshakeLoop(ctx context.Context, tunnelStatus chan <-State) {
 	attempt := 0
 	for {
 		t := delay(attempt)
@@ -147,6 +147,7 @@ func rehandshakeLoop(ctx context.Context) {
 		lastNonceOut.Store(0)
 
 		log.Println("Re-handshaking...")
+		tunnelStatus <- Handshaking
 
 		ephemeralMLKEM, err := mlkem.GenerateKey768()
 		if err != nil {
@@ -188,6 +189,7 @@ func rehandshakeLoop(ctx context.Context) {
 		case respBuf = <-serverHelloChan:
 		case <-time.After(2 * time.Second):
 			log.Println("ServerHello timeout")
+			tunnelStatus <- ServerTimeout
 			continue
 		}
 
@@ -228,6 +230,7 @@ func rehandshakeLoop(ctx context.Context) {
 
 		sendEncrypted(proto.MsgClientConfirm, nil)
 		log.Println("Latest handshake " + time.Now().Format(time.RFC1123))
+		tunnelStatus <- Connected
 		attempt = 0
 
 		select {
