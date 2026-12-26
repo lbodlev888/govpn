@@ -19,45 +19,61 @@ const (
 	buffersize = 2048
 )
 
-var (
+type Server struct {
 	peersMu        sync.RWMutex
-	peersByIP      = make(map[string]*peer) //key is virtual IP
-	peersByAddr    = make(map[string]*peer) //key is public IP
 	allowedPeersMu sync.RWMutex
-	allowedPeers   = make(map[string]config.PeerConfig) //key is name of peer
 	wg             sync.WaitGroup
 	privKey        ed25519.PrivateKey
 	iface          *water.Interface
 	udpConn        *net.UDPConn
 	cfg            *config.ServerConfig
 	pendingMu      sync.Mutex
-	pendingByAddr  = make(map[string]*pendingSession) //key is src addr
-)
+	peersByIP map[string]*peer
+	peersByAddr map[string]*peer
+	allowedPeers map[string]config.PeerConfig
+	pendingByAddr map[string]*pendingSession
+	profile *config.Profile
+}
 
-func Init(serverConfiguration config.ServerConfig) error {
-	cfg = &serverConfiguration
+func NewServer(cfg config.ServerConfig, profile config.Profile) (*Server, error) {
+	sv := Server{
+		cfg: &cfg,
+		peersByIP: make(map[string]*peer),
+		peersByAddr: make(map[string]*peer),
+		allowedPeers: make(map[string]config.PeerConfig),
+		pendingByAddr: make(map[string]*pendingSession),
+		profile: &profile,
+	}
 
+	if err := sv.setup(); err != nil {
+		return nil, err
+	}
+
+	return &sv, nil
+}
+
+func (sv *Server) setup() error {
 	var err error
-	privKey, err = crypto.ParsePrivateKey(cfg.PrivateKey)
+	sv.privKey, err = crypto.ParsePrivateKey(sv.cfg.PrivateKey)
 	if err != nil {
 		return fmt.Errorf("Init: could not import private key: %w", err)
 	}
 
-	if err := loadAllowedPeers(); err != nil {
+	if err := sv.loadAllowedPeers(); err != nil {
 		return fmt.Errorf("Init: failed to load allowed peers: %w", err)
 	}
 
-	iface, err = tunif.SetupInterface(cfg.Address)
+	sv.iface, err = tunif.SetupInterface(sv.cfg.Address)
 	if err != nil {
 		return fmt.Errorf("Init: could not create tun interface: %w", err)
 	}
 
-	udpAddr, err := net.ResolveUDPAddr("udp", cfg.Listen)
+	udpAddr, err := net.ResolveUDPAddr("udp", sv.cfg.Listen)
 	if err != nil {
 		return fmt.Errorf("Init: could not resolve bind address: %w", err)
 	}
 
-	udpConn, err = net.ListenUDP("udp", udpAddr)
+	sv.udpConn, err = net.ListenUDP("udp", udpAddr)
 	if err != nil {
 		return fmt.Errorf("Init: could not bind UDP socket: %w", err)
 	}
@@ -65,138 +81,138 @@ func Init(serverConfiguration config.ServerConfig) error {
 	return nil
 }
 
-func Run(ctx context.Context) {
-	log.Printf("Server listening on %s (UDP, VPN IP: %s)\n", cfg.Listen, cfg.Address)
+func (sv *Server) Run(ctx context.Context) {
+	log.Printf("Server listening on %s (UDP, VPN IP: %s)\n", sv.cfg.Listen, sv.cfg.Address)
 
-	wg.Go(func() { readFromPeers(ctx) })
-	wg.Go(func() { readFromIface(ctx) })
+	sv.wg.Go(func() { sv.readFromPeers(ctx) })
+	sv.wg.Go(func() { sv.readFromIface(ctx) })
 
-	wg.Go(func() {
+	sv.wg.Go(func() {
 		<-ctx.Done()
-		_ = iface.Close()
-		_ = udpConn.Close()
+		_ = sv.iface.Close()
+		_ = sv.udpConn.Close()
 	})
 
-	wg.Wait()
+	sv.wg.Wait()
 }
 
-func NewPeer(peer config.PeerConfig) error {
-	allowedPeersMu.Lock()
-	defer allowedPeersMu.Unlock()
+func (sv *Server) NewPeer(peer config.PeerConfig) error {
+	sv.allowedPeersMu.Lock()
+	defer sv.allowedPeersMu.Unlock()
 
 	if err := checkPublicKey(peer.PublicKey); err != nil {
 		return fmt.Errorf("NewPeer: invalid encapsulation key: %w", err)
 	}
 
-	allowedPeers[peer.Name] = peer
+	sv.allowedPeers[peer.Name] = peer
 
 	return nil
 }
 
-func GetAllPeers() []config.PeerConfig {
-	allowedPeersMu.RLock()
-	defer allowedPeersMu.RUnlock()
+func (sv *Server) GetAllPeers() []config.PeerConfig {
+	sv.allowedPeersMu.RLock()
+	defer sv.allowedPeersMu.RUnlock()
 
-	out := make([]config.PeerConfig, 0, len(allowedPeers))
-	for _, peer := range allowedPeers {
+	out := make([]config.PeerConfig, 0, len(sv.allowedPeers))
+	for _, peer := range sv.allowedPeers {
 		out = append(out, peer)
 	}
 
 	return out
 }
 
-func RemovePeer(name string) {
-	allowedPeersMu.Lock()
-	peersMu.Lock()
+func (sv *Server) RemovePeer(name string) {
+	sv.allowedPeersMu.Lock()
+	sv.peersMu.Lock()
 	defer func() {
-		allowedPeersMu.Unlock()
-		peersMu.Unlock()
+		sv.allowedPeersMu.Unlock()
+		sv.peersMu.Unlock()
 	}()
 
-	peer, ok := allowedPeers[name]
+	peer, ok := sv.allowedPeers[name]
 	if !ok {
 		return
 	}
-	delete(allowedPeers, name)
+	delete(sv.allowedPeers, name)
 
-	virtualPeer, ok := peersByIP[peer.Address]
+	virtualPeer, ok := sv.peersByIP[peer.Address]
 	if !ok {
 		return
 	}
-	delete(peersByIP, peer.Address)
+	delete(sv.peersByIP, peer.Address)
 
 	addr := virtualPeer.addr.String()
-	_, ok = peersByAddr[addr]
+	_, ok = sv.peersByAddr[addr]
 	if !ok {
 		return
 	}
 
-	delete(peersByAddr, addr)
+	delete(sv.peersByAddr, addr)
 }
 
-func EnablePeer(name string) {
-	allowedPeersMu.Lock()
-	defer allowedPeersMu.Unlock()
-	peer, ok := allowedPeers[name]
+func (sv *Server) EnablePeer(name string) {
+	sv.allowedPeersMu.Lock()
+	defer sv.allowedPeersMu.Unlock()
+	peer, ok := sv.allowedPeers[name]
 	if !ok {
 		return
 	}
 	peer.Disabled = false
-	allowedPeers[name] = peer
+	sv.allowedPeers[name] = peer
 
-	peersMu.Lock()
-	defer peersMu.Unlock()
+	sv.peersMu.Lock()
+	defer sv.peersMu.Unlock()
 
-	virtualPeer, ok := peersByIP[peer.Address]
+	virtualPeer, ok := sv.peersByIP[peer.Address]
 	if !ok {
 		return
 	}
 	virtualPeer.disabled = false
 
-	logicalPeer, ok := peersByAddr[virtualPeer.addr.String()]
+	logicalPeer, ok := sv.peersByAddr[virtualPeer.addr.String()]
 	if !ok {
 		return
 	}
 	logicalPeer.disabled = false
 }
 
-func DisablePeer(name string) {
-	allowedPeersMu.Lock()
-	defer allowedPeersMu.Unlock()
-	peer, ok := allowedPeers[name]
+func (sv *Server) DisablePeer(name string) {
+	sv.allowedPeersMu.Lock()
+	defer sv.allowedPeersMu.Unlock()
+	peer, ok := sv.allowedPeers[name]
 	if !ok {
 		return
 	}
 	peer.Disabled = true
-	allowedPeers[name] = peer
+	sv.allowedPeers[name] = peer
 
-	peersMu.Lock()
-	defer peersMu.Unlock()
-	virtualPeer, ok := peersByIP[peer.Address]
+	sv.peersMu.Lock()
+	defer sv.peersMu.Unlock()
+	virtualPeer, ok := sv.peersByIP[peer.Address]
 	if !ok {
 		return
 	}
 	virtualPeer.disabled = true
 
-	logicalPeer, ok := peersByAddr[virtualPeer.addr.String()]
+	logicalPeer, ok := sv.peersByAddr[virtualPeer.addr.String()]
 	if !ok {
 		return
 	}
 	logicalPeer.disabled = true
 }
 
-func MarshalPeerSettings() ([]byte, error) {
-	allowedPeersMu.RLock()
-	defer allowedPeersMu.RUnlock()
+func (sv *Server) MarshalPeerSettings() ([]byte, error) {
+	sv.allowedPeersMu.RLock()
+	defer sv.allowedPeersMu.RUnlock()
 
-	cfg.Peers = nil
-	cfg.Peers = make([]config.PeerConfig, 0, len(allowedPeers))
+	sv.cfg.Peers = nil
+	sv.cfg.Peers = make([]config.PeerConfig, 0, len(sv.allowedPeers))
 
-	for _, peer := range allowedPeers {
-		cfg.Peers = append(cfg.Peers, peer)
+	for _, peer := range sv.allowedPeers {
+		sv.cfg.Peers = append(sv.cfg.Peers, peer)
 	}
 
-	data, err := json.Marshal(cfg)
+	data, err := json.Marshal(sv.cfg)
 	if err != nil {
 		return nil, fmt.Errorf("MarshalPeerSettings: %w", err)
 	}

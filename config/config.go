@@ -18,3 +18,13 @@ type ServerConfig struct {
 	Address    string       `json:"address"`
 	Peers      []PeerConfig `json:"peers"`
 }
+
+type Profile struct {
+	Backend string
+}
+
+func DefaultProfile() Profile {
+	return Profile{
+		Backend: "blake3",
+	}
+}

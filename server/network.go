@@ -14,10 +14,10 @@ import (
 	"github.com/lbodlev888/govpn/proto"
 )
 
-func readFromPeers(ctx context.Context) {
+func (sv *Server) readFromPeers(ctx context.Context) {
 	buf := make([]byte, buffersize)
 	for {
-		n, src, err := udpConn.ReadFromUDP(buf)
+		n, src, err := sv.udpConn.ReadFromUDP(buf)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -32,23 +32,23 @@ func readFromPeers(ctx context.Context) {
 		pkt := buf[:n]
 		switch pkt[0] {
 		case proto.MsgClientHello:
-			handleHandshake(pkt, src)
+			sv.handleHandshake(pkt, src)
 		case proto.MsgData:
-			handleData(pkt, src)
+			sv.handleData(pkt, src)
 		case proto.MsgKeepAliveSYN:
-			handleKeepAlive(pkt, src)
+			sv.handleKeepAlive(pkt, src)
 		case proto.MsgClientConfirm:
-			handleConfirm(pkt, src)
+			sv.handleConfirm(pkt, src)
 		default:
 			log.Printf("Invalid packet from %s\n", net.IP(src.IP).String())
 		}
 	}
 }
 
-func handleKeepAlive(packet []byte, src *net.UDPAddr) {
-	peersMu.RLock()
-	defer peersMu.RUnlock()
-	peer, ok := peersByAddr[src.String()]
+func (sv *Server) handleKeepAlive(packet []byte, src *net.UDPAddr) {
+	sv.peersMu.RLock()
+	defer sv.peersMu.RUnlock()
+	peer, ok := sv.peersByAddr[src.String()]
 	if !ok || peer.disabled {
 		log.Println("Got keepalive from unexisting or disabled peer")
 		return
@@ -59,13 +59,13 @@ func handleKeepAlive(packet []byte, src *net.UDPAddr) {
 		return
 	}
 
-	sendEncrypted(peer, proto.MsgKeepAliveACK, nil)
+	sendEncrypted(peer, proto.MsgKeepAliveACK, nil, sv.udpConn)
 }
 
-func handleConfirm(packet []byte, src *net.UDPAddr) {
-	pendingMu.Lock()
-	defer pendingMu.Unlock()
-	pend, ok := pendingByAddr[src.String()]
+func (sv *Server) handleConfirm(packet []byte, src *net.UDPAddr) {
+	sv.pendingMu.Lock()
+	defer sv.pendingMu.Unlock()
+	pend, ok := sv.pendingByAddr[src.String()]
 	if !ok || time.Since(pend.peer.createdAt) > 5 * time.Second {
 		return
 	}
@@ -75,36 +75,36 @@ func handleConfirm(packet []byte, src *net.UDPAddr) {
 		return
 	}
 
-	delete(pendingByAddr, src.String())
+	delete(sv.pendingByAddr, src.String())
 
-	allowedPeersMu.RLock()
-	defer allowedPeersMu.RUnlock()
-	peerCfg, ok := allowedPeers[pend.name]
+	sv.allowedPeersMu.RLock()
+	defer sv.allowedPeersMu.RUnlock()
+	peerCfg, ok := sv.allowedPeers[pend.name]
 	if !ok || peerCfg.Disabled {
 		return
 	}
 
-	peersMu.Lock()
-	defer peersMu.Unlock()
-	if old, ok := peersByIP[pend.virtualIP]; ok && old.addr.String() != src.String() {
-		delete(peersByAddr, old.addr.String())
+	sv.peersMu.Lock()
+	defer sv.peersMu.Unlock()
+	if old, ok := sv.peersByIP[pend.virtualIP]; ok && old.addr.String() != src.String() {
+		delete(sv.peersByAddr, old.addr.String())
 	}
-	peersByIP[pend.virtualIP] = pend.peer
-	peersByAddr[src.String()] = pend.peer
+	sv.peersByIP[pend.virtualIP] = pend.peer
+	sv.peersByAddr[src.String()] = pend.peer
 
 	log.Printf("Peer confirmed: %s -> %s (from %s)\n", pend.name, pend.virtualIP, src)
 }
 
-func handleHandshake(pkt []byte, src *net.UDPAddr) {
+func (sv *Server) handleHandshake(pkt []byte, src *net.UDPAddr) {
 	clientHello, err := proto.DecodeClientHello(pkt)
 	if err != nil {
 		log.Println("Invalid ClientHello: " + err.Error())
 		return
 	}
 
-	allowedPeersMu.RLock()
-	peerCfg, ok := allowedPeers[clientHello.Name]
-	allowedPeersMu.RUnlock()
+	sv.allowedPeersMu.RLock()
+	peerCfg, ok := sv.allowedPeers[clientHello.Name]
+	sv.allowedPeersMu.RUnlock()
 	if !ok {
 		log.Printf("Unknown peer %q from %s. Dropping\n", clientHello.Name, src)
 		return
@@ -135,7 +135,7 @@ func handleHandshake(pkt []byte, src *net.UDPAddr) {
 	sharedKey, ciphertext := encaps.Encapsulate()
 
 	serverHello := proto.ServerHello{Ciphertext: ciphertext}
-	if err := crypto.SignServerHello(privKey, &serverHello); err != nil {
+	if err := crypto.SignServerHello(sv.privKey, &serverHello); err != nil {
 		log.Println("Failed to sign server hello: " + err.Error())
 		return
 	}
@@ -146,7 +146,7 @@ func handleHandshake(pkt []byte, src *net.UDPAddr) {
 		return
 	}
 
-	if _, err := udpConn.WriteToUDP(serverHelloBytes, src); err != nil {
+	if _, err := sv.udpConn.WriteToUDP(serverHelloBytes, src); err != nil {
 		log.Println("Failed to send ServerHello: " + err.Error())
 		return
 	}
@@ -163,13 +163,13 @@ func handleHandshake(pkt []byte, src *net.UDPAddr) {
 		return
 	}
 
-	aeadC2S, err := symmetric.NewCipher(c2s, "aes-gcm")
+	aeadC2S, err := symmetric.NewCipher(c2s, sv.profile.Backend)
 	if err != nil {
 		log.Println("Failed to init cipher: " + err.Error())
 		return
 	}
 
-	aeadS2C, err := symmetric.NewCipher(s2c, "aes-gcm")
+	aeadS2C, err := symmetric.NewCipher(s2c, sv.profile.Backend)
 	if err != nil {
 		log.Println("Failed to init cipher: " + err.Error())
 		return
@@ -183,35 +183,35 @@ func handleHandshake(pkt []byte, src *net.UDPAddr) {
 		createdAt: time.Now(),
 	}
 
-	pendingMu.Lock()
-	defer pendingMu.Unlock()
+	sv.pendingMu.Lock()
+	defer sv.pendingMu.Unlock()
 
-	for k, p := range pendingByAddr {
+	for k, p := range sv.pendingByAddr {
 		if time.Since(p.peer.createdAt) > 5 * time.Second {
-			delete(pendingByAddr, k)
+			delete(sv.pendingByAddr, k)
 		}
 	}
-	pendingByAddr[src.String()] = &pendingSession{
+	sv.pendingByAddr[src.String()] = &pendingSession{
 		peer:      newPeer,
 		name:      peerCfg.Name,
 		virtualIP: peerCfg.Address,
 	}
 }
 
-func handleData(packet []byte, src *net.UDPAddr) {
-	peersMu.RLock()
-	peer, ok := peersByAddr[src.String()]
-	peersMu.RUnlock()
+func (sv *Server) handleData(packet []byte, src *net.UDPAddr) {
+	sv.peersMu.RLock()
+	peer, ok := sv.peersByAddr[src.String()]
+	sv.peersMu.RUnlock()
 	if !ok || peer.disabled {
 		return
 	}
 
 	if time.Since(peer.createdAt) > 6 * time.Minute {
 		log.Println("Peer session lasted longer than expected")
-		peersMu.Lock()
-		delete(peersByAddr, src.String())
-		delete(peersByIP, peer.virtualIP.String())
-		peersMu.Unlock()
+		sv.peersMu.Lock()
+		delete(sv.peersByAddr, src.String())
+		delete(sv.peersByIP, peer.virtualIP.String())
+		sv.peersMu.Unlock()
 		return
 	}
 
@@ -233,21 +233,21 @@ func handleData(packet []byte, src *net.UDPAddr) {
 		return
 	}
 
-	peersMu.RLock()
-	dstPeer, ok := peersByIP[dstIP]
-	peersMu.RUnlock()
+	sv.peersMu.RLock()
+	dstPeer, ok := sv.peersByIP[dstIP]
+	sv.peersMu.RUnlock()
 	if !ok {
-		_, _ = iface.Write(packet)
+		_, _ = sv.iface.Write(packet)
 		return
 	}
 
-	sendEncrypted(dstPeer, proto.MsgData, packet)
+	sendEncrypted(dstPeer, proto.MsgData, packet, sv.udpConn)
 }
 
-func readFromIface(ctx context.Context) {
+func (sv *Server) readFromIface(ctx context.Context) {
 	buf := make([]byte, buffersize)
 	for {
-		n, err := iface.Read(buf)
+		n, err := sv.iface.Read(buf)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -262,18 +262,18 @@ func readFromIface(ctx context.Context) {
 		}
 
 		dstIP := net.IP(packet[16:20]).String()
-		peersMu.RLock()
-		peer, ok := peersByIP[dstIP]
-		peersMu.RUnlock()
+		sv.peersMu.RLock()
+		peer, ok := sv.peersByIP[dstIP]
+		sv.peersMu.RUnlock()
 		if !ok || peer.disabled {
 			continue
 		}
 
-		sendEncrypted(peer, proto.MsgData, packet)
+		sendEncrypted(peer, proto.MsgData, packet, sv.udpConn)
 	}
 }
 
-func sendEncrypted(peer *peer, messageType byte, packet []byte) {
+func sendEncrypted(peer *peer, messageType byte, packet []byte, udpConn *net.UDPConn) {
 	nonce := make([]byte, symmetric.NonceSize)
 	binary.BigEndian.PutUint64(nonce, peer.lastNonceOut.Add(1))
 

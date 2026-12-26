@@ -14,51 +14,51 @@ import (
 	"github.com/lbodlev888/govpn/proto"
 )
 
-func keepaliveLoop(ctx context.Context) {
+func (c *Client) keepaliveLoop(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(time.Duration(cfg.Keepalive) * time.Second):
+		case <-time.After(time.Duration(c.cfg.Keepalive) * time.Second):
 		}
 
 		//do not send keepalives if the session isnt initialized
-		if aeadC2S.Load() == nil || aeadS2C.Load() == nil {
+		if c.aeadC2S.Load() == nil || c.aeadS2C.Load() == nil {
 			continue
 		}
 
 		select {
-		case <-keepAliveChan:
+		case <-c.keepAliveChan:
 		default:
 		}
 
-		sendEncrypted(proto.MsgKeepAliveSYN, nil)
+		c.sendEncrypted(proto.MsgKeepAliveSYN, nil)
 
 		var keepaliveAck []byte
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(5 * time.Second):
-			aeadC2S.Store(nil)
-			aeadS2C.Store(nil)
-			rehandshakeChan <- struct{}{}
+			c.aeadC2S.Store(nil)
+			c.aeadS2C.Store(nil)
+			c.rehandshakeChan <- struct{}{}
 			continue
-		case keepaliveAck = <- keepAliveChan:
+		case keepaliveAck = <- c.keepAliveChan:
 		}
 
-		if _, err := parseEncrypted(proto.MsgKeepAliveACK, keepaliveAck); err != nil {
-			aeadC2S.Store(nil)
-			aeadS2C.Store(nil)
-			rehandshakeChan <- struct{}{}
+		if _, err := c.parseEncrypted(proto.MsgKeepAliveACK, keepaliveAck); err != nil {
+			c.aeadC2S.Store(nil)
+			c.aeadS2C.Store(nil)
+			c.rehandshakeChan <- struct{}{}
 			log.Println("invalid keepaliveAck")
 		}
 	}
 }
 
-func udpReadLoop(ctx context.Context) {
+func (c *Client) udpReadLoop(ctx context.Context) {
 	buf := make([]byte, buffersize)
 	for {
-		n, src, err := conn.ReadFrom(buf)
+		n, src, err := c.conn.ReadFrom(buf)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -67,7 +67,7 @@ func udpReadLoop(ctx context.Context) {
 			continue
 		}
 
-		if src.String() != serverAddr.String() {
+		if src.String() != c.serverAddr.String() {
 			continue
 		}
 
@@ -76,7 +76,7 @@ func udpReadLoop(ctx context.Context) {
 			select {
 			case <-ctx.Done():
 				return
-			case serverHelloChan <- append([]byte(nil), buf[:n]...):
+			case c.serverHelloChan <- append([]byte(nil), buf[:n]...):
 			default:
 			}
 			continue
@@ -84,27 +84,27 @@ func udpReadLoop(ctx context.Context) {
 			select {
 			case <-ctx.Done():
 				return
-			case keepAliveChan <- append([]byte(nil), buf[:n]...):
+			case c.keepAliveChan <- append([]byte(nil), buf[:n]...):
 			default:
 			}
 			continue
 		}
 
-		if aeadS2C.Load() == nil {
+		if c.aeadS2C.Load() == nil {
 			continue
 		}
 
-		packet, err := parseEncrypted(proto.MsgData, buf[:n])
+		packet, err := c.parseEncrypted(proto.MsgData, buf[:n])
 		if err != nil {
 			log.Println("Failed parsing encrypted packet: " + err.Error())
 			continue
 		}
 
-		_, _ = iface.Write(packet)
+		_, _ = c.iface.Write(packet)
 	}
 }
 
-func tunReadLoop(ctx context.Context) {
+func (c *Client) tunReadLoop(ctx context.Context) {
 	packet := make([]byte, buffersize)
 	for {
 		if ctx.Err() != nil {
@@ -112,12 +112,12 @@ func tunReadLoop(ctx context.Context) {
 		}
 
 		//ignore all packets until a valid session is established
-		if aeadC2S.Load() == nil {
+		if c.aeadC2S.Load() == nil {
 			<-time.After(100 * time.Millisecond)
 			continue
 		}
 
-		plen, err := iface.Read(packet)
+		plen, err := c.iface.Read(packet)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -126,11 +126,11 @@ func tunReadLoop(ctx context.Context) {
 			continue
 		}
 
-		sendEncrypted(proto.MsgData, packet[:plen])
+		c.sendEncrypted(proto.MsgData, packet[:plen])
 	}
 }
 
-func rehandshakeLoop(ctx context.Context, tunnelStatus chan <-State) {
+func (c *Client) rehandshakeLoop(ctx context.Context, tunnelStatus chan <-State) {
 	attempt := 0
 	for {
 		t := delay(attempt)
@@ -142,10 +142,10 @@ func rehandshakeLoop(ctx context.Context, tunnelStatus chan <-State) {
 			return
 		}
 
-		aeadC2S.Store(nil)
-		aeadS2C.Store(nil)
-		filter.Reset()
-		lastNonceOut.Store(0)
+		c.aeadC2S.Store(nil)
+		c.aeadS2C.Store(nil)
+		c.filter.Reset()
+		c.lastNonceOut.Store(0)
 
 		log.Println("Re-handshaking...")
 		tunnelStatus <- Handshaking
@@ -157,11 +157,11 @@ func rehandshakeLoop(ctx context.Context, tunnelStatus chan <-State) {
 		}
 
 		clientHello := proto.ClientHello{
-			Name:      cfg.Name,
+			Name:      c.cfg.Name,
 			EncapsKey: ephemeralMLKEM.EncapsulationKey().Bytes(),
 		}
 
-		if err := crypto.SignClientHello(privKey, &clientHello); err != nil {
+		if err := crypto.SignClientHello(c.privKey, &clientHello); err != nil {
 			log.Println("Failed to sign client hello: " + err.Error())
 			continue
 		}
@@ -173,11 +173,11 @@ func rehandshakeLoop(ctx context.Context, tunnelStatus chan <-State) {
 		}
 
 		select {
-		case <-serverHelloChan:
+		case <-c.serverHelloChan:
 		default:
 		}
 
-		if _, err := conn.WriteTo(clientHelloBytes, serverAddr); err != nil {
+		if _, err := c.conn.WriteTo(clientHelloBytes, c.serverAddr); err != nil {
 			log.Println("Failed to send ClientHello: " + err.Error())
 			tunnelStatus <- Unreachable
 			<-time.After(5 * time.Second)
@@ -188,7 +188,7 @@ func rehandshakeLoop(ctx context.Context, tunnelStatus chan <-State) {
 		select {
 		case <-ctx.Done():
 			return
-		case respBuf = <-serverHelloChan:
+		case respBuf = <-c.serverHelloChan:
 		case <-time.After(2 * time.Second):
 			log.Println("ServerHello timeout")
 			tunnelStatus <- ServerTimeout
@@ -202,7 +202,7 @@ func rehandshakeLoop(ctx context.Context, tunnelStatus chan <-State) {
 			continue
 		}
 
-		if !crypto.CheckServerHello(pubKey, serverHello) {
+		if !crypto.CheckServerHello(c.pubKey, serverHello) {
 			log.Println("Invalid signature from server")
 			tunnelStatus <- HandshakeFailed
 			continue
@@ -215,35 +215,35 @@ func rehandshakeLoop(ctx context.Context, tunnelStatus chan <-State) {
 			continue
 		}
 
-		c2s, err := crypto.DeriveEncryptionKey(sharedSecret, nil, "c2s_" + cfg.Name, symmetric.KeySize)
+		c2s, err := crypto.DeriveEncryptionKey(sharedSecret, nil, "c2s_" + c.cfg.Name, symmetric.KeySize)
 		if err != nil {
 			log.Println("Could not derive encryption key: " + err.Error())
 			continue
 		}
 
-		aead1, err := symmetric.NewCipher(c2s, "aes-gcm")
+		aead1, err := symmetric.NewCipher(c2s, c.profile.Backend)
 		if err != nil {
 			log.Println("Failed to init cipher: " + err.Error())
 			continue
 		}
 
-		aeadC2S.Store(&aead1)
+		c.aeadC2S.Store(&aead1)
 
-		s2c, err := crypto.DeriveEncryptionKey(sharedSecret, nil, "s2c_" + cfg.Name, symmetric.KeySize)
+		s2c, err := crypto.DeriveEncryptionKey(sharedSecret, nil, "s2c_" + c.cfg.Name, symmetric.KeySize)
 		if err != nil {
 			log.Println("Could not derive encryption key: " + err.Error())
 			continue
 		}
 
-		aead2, err := symmetric.NewCipher(s2c, "aes-gcm")
+		aead2, err := symmetric.NewCipher(s2c, c.profile.Backend)
 		if err != nil {
 			log.Println("Failed to init cipher: " + err.Error())
 			continue
 		}
 
-		aeadS2C.Store(&aead2)
+		c.aeadS2C.Store(&aead2)
 
-		sendEncrypted(proto.MsgClientConfirm, nil)
+		c.sendEncrypted(proto.MsgClientConfirm, nil)
 		log.Println("Latest handshake " + time.Now().Format(time.RFC1123))
 		tunnelStatus <- Connected
 		attempt = 0
@@ -252,19 +252,19 @@ func rehandshakeLoop(ctx context.Context, tunnelStatus chan <-State) {
 		case <-ctx.Done():
 			return
 		case <-time.After(sessionTimeout): //re-establish encrypted connection
-		case <-rehandshakeChan:
+		case <-c.rehandshakeChan:
 		}
 	}
 }
 
-func sendEncrypted(messageType byte, packet []byte) {
-	aead := aeadC2S.Load()
+func (c *Client) sendEncrypted(messageType byte, packet []byte) {
+	aead := c.aeadC2S.Load()
 	if aead == nil {
 		return
 	}
 
 	nonce := make([]byte, symmetric.NonceSize)
-	binary.BigEndian.PutUint64(nonce, lastNonceOut.Add(1))
+	binary.BigEndian.PutUint64(nonce, c.lastNonceOut.Add(1))
 
 	out := make([]byte, 1 + symmetric.NonceSize + len(packet) + symmetric.TagSize)
 	out[0] = messageType
@@ -274,17 +274,17 @@ func sendEncrypted(messageType byte, packet []byte) {
 
 	copy(out[13:], ciphertext)
 
-	if _, err := conn.WriteToUDP(out, serverAddr); err != nil {
+	if _, err := c.conn.WriteToUDP(out, c.serverAddr); err != nil {
 		log.Println("Failed to send to server: " + err.Error())
 	}
 }
 
-func parseEncrypted(expectedFlag byte, packet []byte) ([]byte, error) {
+func (c *Client) parseEncrypted(expectedFlag byte, packet []byte) ([]byte, error) {
 	if len(packet) < 1 + symmetric.NonceSize + symmetric.TagSize || packet[0] != expectedFlag {
 		return nil, fmt.Errorf("invalid packet: too small or header mismatch")
 	}
 
-	aead := aeadS2C.Load()
+	aead := c.aeadS2C.Load()
 	if aead == nil {
 		return nil, fmt.Errorf("session not initialized")
 	}
@@ -297,7 +297,7 @@ func parseEncrypted(expectedFlag byte, packet []byte) ([]byte, error) {
 		return nil, fmt.Errorf("failed decrypting: %w", err)
 	}
 
-	if err := filter.ValidateNonce(binary.BigEndian.Uint64(nonce)); err != nil {
+	if err := c.filter.ValidateNonce(binary.BigEndian.Uint64(nonce)); err != nil {
 		return nil, err
 	}
 

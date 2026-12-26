@@ -6,17 +6,17 @@ import (
 	"fmt"
 )
 
-func loadAllowedPeers() error {
-	allowedPeersMu.Lock()
-	defer allowedPeersMu.Unlock()
+func (sv *Server) loadAllowedPeers() error {
+	sv.allowedPeersMu.Lock()
+	defer sv.allowedPeersMu.Unlock()
 
-	clear(allowedPeers)
+	clear(sv.allowedPeers)
 
-	for _, p := range cfg.Peers {
+	for _, p := range sv.cfg.Peers {
 		if p.Address == "" || p.Name == "" || p.PublicKey == "" {
 			return fmt.Errorf("loadAllowedPeers: peers have incomplete configs")
 		}
-		allowedPeers[p.Name] = p
+		sv.allowedPeers[p.Name] = p
 	}
 
 	return nil
