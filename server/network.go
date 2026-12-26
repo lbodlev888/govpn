@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/lbodlev888/govpn/crypto"
+	"github.com/lbodlev888/govpn/crypto/symmetric"
 	"github.com/lbodlev888/govpn/proto"
-	"golang.org/x/crypto/chacha20poly1305"
 )
 
 func readFromPeers(ctx context.Context) {
@@ -151,23 +151,35 @@ func handleHandshake(pkt []byte, src *net.UDPAddr) {
 		return
 	}
 
-	c2sKey, err := crypto.DeriveEncryptionKey(sharedKey, nil, "c2s_" + peerCfg.Name, chacha20poly1305.KeySize)
+	c2s, err := crypto.DeriveEncryptionKey(sharedKey, nil, "c2s_" + peerCfg.Name, symmetric.KeySize)
 	if err != nil {
 		log.Println("Failed to derive c2s encryption key: " + err.Error())
 		return
 	}
 
-	s2cKey, err := crypto.DeriveEncryptionKey(sharedKey, nil, "s2c_" + peerCfg.Name, chacha20poly1305.KeySize)
+	s2c, err := crypto.DeriveEncryptionKey(sharedKey, nil, "s2c_" + peerCfg.Name, symmetric.KeySize)
 	if err != nil {
 		log.Println("Failed to derive s2c encryption key: " + err.Error())
+		return
+	}
+
+	aeadC2S, err := symmetric.NewCipher(c2s, "aes-gcm")
+	if err != nil {
+		log.Println("Failed to init cipher: " + err.Error())
+		return
+	}
+
+	aeadS2C, err := symmetric.NewCipher(s2c, "aes-gcm")
+	if err != nil {
+		log.Println("Failed to init cipher: " + err.Error())
 		return
 	}
 
 	newPeer := &peer{
 		addr:      src,
 		virtualIP: net.ParseIP(peerCfg.Address),
-		s2cKey:    s2cKey,
-		c2sKey:    c2sKey,
+		aeadS2C:    aeadS2C,
+		aeadC2S:    aeadC2S,
 		createdAt: time.Now(),
 	}
 
@@ -196,23 +208,25 @@ func handleData(packet []byte, src *net.UDPAddr) {
 
 	if time.Since(peer.createdAt) > 6 * time.Minute {
 		log.Println("Peer session lasted longer than expected")
+		peersMu.Lock()
 		delete(peersByAddr, src.String())
 		delete(peersByIP, peer.virtualIP.String())
+		peersMu.Unlock()
 		return
 	}
 
-	frame, err := parseEncrypted(peer, packet)
+	packet, err := parseEncrypted(peer, packet)
 	if err != nil {
 		log.Printf("handleData: from %s: %s\n", src.String(), err.Error())
 		return
 	}
 
-	if len(frame) < 20 || frame[0] >> 4 != 4 {
+	if len(packet) < 20 || packet[0] >> 4 != 4 {
 		return
 	}
 
-	dstIP := net.IP(frame[16:20]).String()
-	srcIP := net.IP(frame[12:16])
+	dstIP := net.IP(packet[16:20]).String()
+	srcIP := net.IP(packet[12:16])
 
 	if !srcIP.Equal(peer.virtualIP) {
 		log.Printf("handleData: forgedIP from %s pretending to be %s\n", peer.virtualIP.String(), srcIP.String())
@@ -223,11 +237,11 @@ func handleData(packet []byte, src *net.UDPAddr) {
 	dstPeer, ok := peersByIP[dstIP]
 	peersMu.RUnlock()
 	if !ok {
-		_, _ = iface.Write(frame)
+		_, _ = iface.Write(packet)
 		return
 	}
 
-	sendEncrypted(dstPeer, proto.MsgData, frame)
+	sendEncrypted(dstPeer, proto.MsgData, packet)
 }
 
 func readFromIface(ctx context.Context) {
@@ -259,20 +273,16 @@ func readFromIface(ctx context.Context) {
 	}
 }
 
-func sendEncrypted(peer *peer, messageType byte, frame []byte) {
-	cipher, err := chacha20poly1305.New(peer.s2cKey)
-	if err != nil {
-		log.Println("Failed to init cipher: " + err.Error())
-		return
-	}
-
-	nonce := make([]byte, chacha20poly1305.NonceSize)
+func sendEncrypted(peer *peer, messageType byte, packet []byte) {
+	nonce := make([]byte, symmetric.NonceSize)
 	binary.BigEndian.PutUint64(nonce, peer.lastNonceOut.Add(1))
 
-	out := make([]byte, 1, 1+chacha20poly1305.NonceSize+len(frame)+chacha20poly1305.Overhead)
+	out := make([]byte, 1 + symmetric.NonceSize + len(packet) + symmetric.TagSize)
 	out[0] = messageType
-	out = append(out, nonce...)
-	out = cipher.Seal(out, nonce, frame, out[:13])
+	copy(out[1:13], nonce)
+
+	ciphertext := peer.aeadS2C.Seal(nil, nonce, packet, out[:13])
+	copy(out[13:], ciphertext)
 
 	if _, err := udpConn.WriteToUDP(out, peer.addr); err != nil {
 		log.Println("Failed to send to peer " + peer.addr.String() + ": " + err.Error())
@@ -280,19 +290,14 @@ func sendEncrypted(peer *peer, messageType byte, frame []byte) {
 }
 
 func parseEncrypted(peer *peer, packet []byte) ([]byte, error) {
-	if len(packet) < 1 + chacha20poly1305.NonceSize {
+	if len(packet) < 1 + symmetric.NonceSize {
 		return nil, fmt.Errorf("packet too small")
 	}
 
-	nonce := packet[1:1 + chacha20poly1305.NonceSize]
-	ciphertext := packet[1 + chacha20poly1305.NonceSize:]
+	nonce := packet[1:1 + symmetric.NonceSize]
+	ciphertext := packet[1 + symmetric.NonceSize:]
 
-	cipher, err := chacha20poly1305.New(peer.c2sKey)
-	if err != nil {
-		return nil, fmt.Errorf("failed to init cipher: %w", err)
-	}
-
-	plaintext, err := cipher.Open(nil, nonce, ciphertext, packet[:13])
+	plaintext, err := peer.aeadC2S.Open(nil, nonce, ciphertext, packet[:13])
 	if err != nil {
 		return nil, fmt.Errorf("failed decrypting: %w", err)
 	}

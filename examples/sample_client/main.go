@@ -76,11 +76,23 @@ func main() {
 			return
 		}
 
-		if err := client.Init(cfg); err != nil {
+		if err := client.Init(cfg, nil); err != nil {
 			log.Println("ownvpn client: failed to init: " + err.Error())
 			return
 		}
 
-		client.Run(ctx)
+		stats := make(chan client.State, 5)
+		done := make(chan struct{})
+
+		go func() {
+			for st := range stats {
+				log.Println("Status: " + st)
+			}
+			done <- struct{}{}
+		}()
+
+		client.Run(ctx, stats)
+		close(stats)
+		<-done
 	}
 }

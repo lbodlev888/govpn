@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"strings"
@@ -13,34 +14,44 @@ import (
 
 	"github.com/lbodlev888/govpn/config"
 	"github.com/lbodlev888/govpn/crypto"
+	"github.com/lbodlev888/govpn/crypto/symmetric"
 	"github.com/lbodlev888/govpn/proto"
 	"github.com/lbodlev888/govpn/tunif"
 	"github.com/songgao/water"
-	"golang.org/x/crypto/chacha20poly1305"
 )
+
+type State string
 
 const (
 	buffersize       = 2048
-	sessionTimeout = 5 * time.Minute
+	sessionTimeout   = 5 * time.Minute
+
+	Handshaking State = "handshaking"
+	ServerTimeout State = "ServerHello Timeout"
+	Connected State = "Connected"
+	Unreachable State = "Network unreachable"
+	HandshakeFailed State = "Handshake failed"
 )
 
 var (
-	iface           *water.Interface
-	s2cKey, c2sKey  atomic.Pointer[[chacha20poly1305.KeySize]byte]
-	lastNonceOut    atomic.Uint64
-	rehandshakeChan chan struct{}
-	serverHelloChan chan []byte
-	keepAliveChan   chan []byte
-	serverAddr      *net.UDPAddr
-	conn            *net.UDPConn
-	cfg             *config.PeerConfig
-	privKey         ed25519.PrivateKey
-	pubKey          ed25519.PublicKey
-	filter          proto.Filter
-	endpointAddr	string
+	iface            io.ReadWriteCloser
+	aeadS2C, aeadC2S atomic.Pointer[symmetric.Cipher]
+	lastNonceOut     atomic.Uint64
+	rehandshakeChan  chan struct{}
+	serverHelloChan  chan []byte
+	keepAliveChan    chan []byte
+	serverAddr       *net.UDPAddr
+	conn             *net.UDPConn
+	cfg              *config.PeerConfig
+	privKey          ed25519.PrivateKey
+	pubKey           ed25519.PublicKey
+	filter           proto.Filter
+	endpointAddr     string
 )
 
-func Init(config config.PeerConfig) error {
+//If you have an existing tun then pass it as the second variable.
+//To use it in the normal way (the lib creates its own tun) pass nil to tun interface
+func Init(config config.PeerConfig, tun io.ReadWriteCloser) error {
 	rehandshakeChan = make(chan struct{}, 1)
 	serverHelloChan = make(chan []byte, 1)
 	keepAliveChan = make(chan []byte, 1)
@@ -50,29 +61,15 @@ func Init(config config.PeerConfig) error {
 		return fmt.Errorf("init: missing endpoint")
 	}
 
+	if tun == nil {
+		if err := initTUN(config); err != nil {
+			return err
+		}
+	} else {
+		iface = tun
+	}
+
 	var err error
-	iface, err = tunif.SetupInterface(config.Address)
-	if err != nil {
-		return fmt.Errorf("could not create tun interface: %w", err)
-	}
-
-	if err := tunif.SetupRoutes(iface.Name(), config.Routes); err != nil {
-		return fmt.Errorf("could not add routes: %w", err)
-	}
-
-	if config.FullTunnel {
-		endpoint, _, found := strings.Cut(config.Endpoint, ":")
-		if !found {
-			return fmt.Errorf("init: invalid endpoint: should be <address>:<port>")
-		}
-		endpointAddr = endpoint
-
-		if err := tunif.SetupFullTunnel(endpoint, iface.Name()); err != nil {
-			_ = tunif.ClearFullTunnel(endpoint)
-			return fmt.Errorf("init: failed to setup full tunnel: %w", err)
-		}
-	}
-
 	privKey, err = crypto.ParsePrivateKey(config.PrivateKey)
 	if err != nil {
 		return fmt.Errorf("could not import private key: %w", err)
@@ -99,34 +96,20 @@ func Init(config config.PeerConfig) error {
 	return nil
 }
 
-func Run(ctx context.Context) {
+func Run(ctx context.Context, tunelStatus chan <-State) {
 	var wg sync.WaitGroup
 
-	wg.Go(func() {
-		rehandshakeLoop(ctx)
-		log.Println("1 exited")
-	})
+	wg.Go(func() { rehandshakeLoop(ctx, tunelStatus) })
 
 	if cfg.Keepalive > 0 {
-		wg.Go(func() {
-			keepaliveLoop(ctx)
-			log.Println("2 exited")
-		})
+		wg.Go(func() { keepaliveLoop(ctx) })
 	}
 
-	wg.Go(func() {
-		udpReadLoop(ctx)
-		log.Println("3 exited")
-	})
-	wg.Go(func() {
-		tunReadLoop(ctx)
-		log.Println("4 exited")
-	})
+	wg.Go(func() { udpReadLoop(ctx) })
+	wg.Go(func() { tunReadLoop(ctx) })
+
 	if cfg.FullTunnel {
-		wg.Go(func() {
-			tunif.EnsureBypassRoute(ctx, endpointAddr, rehandshakeChan)
-			log.Println("5 exited")
-		})
+		wg.Go(func() { tunif.EnsureBypassRoute(ctx, endpointAddr, rehandshakeChan) })
 	}
 
 	wg.Go(func() {
@@ -147,8 +130,39 @@ func Run(ctx context.Context) {
 		close(serverHelloChan)
 		close(rehandshakeChan)
 		close(keepAliveChan)
-		log.Println("6 exited")
 	})
 
 	wg.Wait()
+}
+
+func initTUN(cfg config.PeerConfig) error {
+	var err error
+	iface, err = tunif.SetupInterface(cfg.Address)
+	if err != nil {
+		return fmt.Errorf("could not create tun interface: %w", err)
+	}
+
+	waterIface, ok := iface.(*water.Interface)
+	if !ok {
+		return fmt.Errorf("could not obtain tun interface")
+	}
+
+	if err := tunif.SetupRoutes(waterIface.Name(), cfg.Routes); err != nil {
+		return fmt.Errorf("could not add routes: %w", err)
+	}
+
+	if cfg.FullTunnel {
+		endpoint, _, found := strings.Cut(cfg.Endpoint, ":")
+		if !found {
+			return fmt.Errorf("init: invalid endpoint: should be <address>:<port>")
+		}
+		endpointAddr = endpoint
+
+		if err := tunif.SetupFullTunnel(endpoint, waterIface.Name()); err != nil {
+			_ = tunif.ClearFullTunnel(endpoint)
+			return fmt.Errorf("init: failed to setup full tunnel: %w", err)
+		}
+	}
+
+	return nil
 }
