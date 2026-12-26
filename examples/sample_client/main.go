@@ -64,19 +64,27 @@ func main() {
 			return
 		}
 
-		if err := server.Init(cfg); err != nil {
-			log.Println("ownvpn server: failed to init: " + err.Error())
+		srv, err := server.NewServer(cfg, config.DefaultProfile())
+		if err != nil {
+			log.Println("Failed to init server: " + err.Error())
 			return
 		}
-		server.Run(ctx)
+
+		srv.Run(ctx)
 	} else {
 		var cfg config.PeerConfig
+
 		if err := json.Unmarshal(rawConfig, &cfg); err != nil {
 			log.Println("Failed to parse configuration: " + err.Error())
 			return
 		}
 
-		if err := client.Init(cfg, nil); err != nil {
+		cl, err := client.NewClient(cfg, config.DefaultProfile())
+		if err != nil {
+			log.Println("Failed to init client: " + err.Error())
+		}
+
+		if err := cl.Init(nil); err != nil {
 			log.Println("ownvpn client: failed to init: " + err.Error())
 			return
 		}
@@ -91,7 +99,7 @@ func main() {
 			done <- struct{}{}
 		}()
 
-		client.Run(ctx, stats)
+		cl.Run(ctx, stats)
 		close(stats)
 		<-done
 	}
