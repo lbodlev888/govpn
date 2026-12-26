@@ -5,18 +5,18 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lbodlev888/govpn/crypto/symmetric"
 	"github.com/lbodlev888/govpn/proto"
 )
 
 type peer struct {
-	addr         *net.UDPAddr
-	virtualIP    net.IP
-	disabled     bool
-	c2sKey       []byte
-	s2cKey       []byte
-	lastNonceOut atomic.Uint64
-	filter       proto.Filter
-	createdAt	 time.Time
+	addr             *net.UDPAddr
+	virtualIP        net.IP
+	disabled         bool
+	aeadC2S, aeadS2C symmetric.Cipher
+	lastNonceOut     atomic.Uint64
+	filter           proto.Filter
+	createdAt	     time.Time
 }
 
 type pendingSession struct {
