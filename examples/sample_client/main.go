@@ -81,6 +81,18 @@ func main() {
 			return
 		}
 
-		client.Run(ctx)
+		stats := make(chan client.State, 5)
+		done := make(chan struct{})
+
+		go func() {
+			for st := range stats {
+				log.Println("Status: " + st)
+			}
+			done <- struct{}{}
+		}()
+
+		client.Run(ctx, stats)
+		close(stats)
+		<-done
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/lbodlev888/govpn/crypto"
+	"github.com/lbodlev888/govpn/crypto/symmetric"
 	"github.com/lbodlev888/govpn/proto"
 )
 
@@ -22,7 +23,7 @@ func keepaliveLoop(ctx context.Context) {
 		}
 
 		//do not send keepalives if the session isnt initialized
-		if c2sKey.Load() == nil || s2cKey.Load() == nil {
+		if aeadC2S.Load() == nil || aeadS2C.Load() == nil {
 			continue
 		}
 
@@ -38,16 +39,16 @@ func keepaliveLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-time.After(5 * time.Second):
-			c2sKey.Store(nil)
-			s2cKey.Store(nil)
+			aeadC2S.Store(nil)
+			aeadS2C.Store(nil)
 			rehandshakeChan <- struct{}{}
 			continue
 		case keepaliveAck = <- keepAliveChan:
 		}
 
 		if _, err := parseEncrypted(proto.MsgKeepAliveACK, keepaliveAck); err != nil {
-			c2sKey.Store(nil)
-			s2cKey.Store(nil)
+			aeadC2S.Store(nil)
+			aeadS2C.Store(nil)
 			rehandshakeChan <- struct{}{}
 			log.Println("invalid keepaliveAck")
 		}
@@ -89,7 +90,7 @@ func udpReadLoop(ctx context.Context) {
 			continue
 		}
 
-		if s2cKey.Load() == nil {
+		if aeadS2C.Load() == nil {
 			continue
 		}
 
@@ -111,7 +112,7 @@ func tunReadLoop(ctx context.Context) {
 		}
 
 		//ignore all packets until a valid session is established
-		if c2sKey.Load() == nil {
+		if aeadC2S.Load() == nil {
 			<-time.After(100 * time.Millisecond)
 			continue
 		}
@@ -141,8 +142,8 @@ func rehandshakeLoop(ctx context.Context, tunnelStatus chan <-State) {
 			return
 		}
 
-		s2cKey.Store(nil)
-		c2sKey.Store(nil)
+		aeadC2S.Store(nil)
+		aeadS2C.Store(nil)
 		filter.Reset()
 		lastNonceOut.Store(0)
 
@@ -214,23 +215,33 @@ func rehandshakeLoop(ctx context.Context, tunnelStatus chan <-State) {
 			continue
 		}
 
-		c2s, err := crypto.DeriveEncryptionKey(sharedSecret, nil, "c2s_" + cfg.Name, crypto.KeySize)
+		c2s, err := crypto.DeriveEncryptionKey(sharedSecret, nil, "c2s_" + cfg.Name, symmetric.KeySize)
 		if err != nil {
 			log.Println("Could not derive encryption key: " + err.Error())
 			continue
 		}
-		var k1 [crypto.KeySize]byte
-		copy(k1[:], c2s)
-		c2sKey.Store(&k1)
 
-		s2c, err := crypto.DeriveEncryptionKey(sharedSecret, nil, "s2c_" + cfg.Name, crypto.KeySize)
+		aead1, err := symmetric.NewCipher(c2s, "aes-gcm")
+		if err != nil {
+			log.Println("Failed to init cipher: " + err.Error())
+			continue
+		}
+
+		aeadC2S.Store(&aead1)
+
+		s2c, err := crypto.DeriveEncryptionKey(sharedSecret, nil, "s2c_" + cfg.Name, symmetric.KeySize)
 		if err != nil {
 			log.Println("Could not derive encryption key: " + err.Error())
 			continue
 		}
-		var k2 [crypto.KeySize]byte
-		copy(k2[:], s2c)
-		s2cKey.Store(&k2)
+
+		aead2, err := symmetric.NewCipher(s2c, "aes-gcm")
+		if err != nil {
+			log.Println("Failed to init cipher: " + err.Error())
+			continue
+		}
+
+		aeadS2C.Store(&aead2)
 
 		sendEncrypted(proto.MsgClientConfirm, nil)
 		log.Println("Latest handshake " + time.Now().Format(time.RFC1123))
@@ -247,29 +258,19 @@ func rehandshakeLoop(ctx context.Context, tunnelStatus chan <-State) {
 }
 
 func sendEncrypted(messageType byte, packet []byte) {
-	key := c2sKey.Load()
-	if key == nil {
+	aead := aeadC2S.Load()
+	if aead == nil {
 		return
 	}
 
-	nonce := make([]byte, crypto.NonceSize)
+	nonce := make([]byte, symmetric.NonceSize)
 	binary.BigEndian.PutUint64(nonce, lastNonceOut.Add(1))
 
-	out := make([]byte, 1 + crypto.NonceSize + len(packet) + crypto.TagSize)
+	out := make([]byte, 1 + symmetric.NonceSize + len(packet) + symmetric.TagSize)
 	out[0] = messageType
 	copy(out[1:13], nonce)
 
-	cipher, err := crypto.NewCipher(key[:])
-	if err != nil {
-		log.Println("Failed to init blake3 cipher: " + err.Error())
-		return
-	}
-
-	ciphertext, err := cipher.Encrypt(nonce, packet, out[:13])
-	if err != nil {
-		log.Println("Failed to encrypt: " + err.Error())
-		return
-	}
+	ciphertext := (*aead).Seal(nil, nonce, packet, out[:13])
 
 	copy(out[13:], ciphertext)
 
@@ -279,24 +280,19 @@ func sendEncrypted(messageType byte, packet []byte) {
 }
 
 func parseEncrypted(expectedFlag byte, packet []byte) ([]byte, error) {
-	if len(packet) < 1 + crypto.NonceSize + crypto.TagSize || packet[0] != expectedFlag {
+	if len(packet) < 1 + symmetric.NonceSize + symmetric.TagSize || packet[0] != expectedFlag {
 		return nil, fmt.Errorf("invalid packet: too small or header mismatch")
 	}
 
-	key := s2cKey.Load()
-	if key == nil {
+	aead := aeadS2C.Load()
+	if aead == nil {
 		return nil, fmt.Errorf("session not initialized")
 	}
 
-	nonce := packet[1:1+crypto.NonceSize]
-	ciphertext := packet[1+crypto.NonceSize:]
+	nonce := packet[1:1 + symmetric.NonceSize]
+	ciphertext := packet[1 + symmetric.NonceSize:]
 
-	cipher, err := crypto.NewCipher(key[:])
-	if err != nil {
-		return nil, fmt.Errorf("failed to init cipher: %w", err)
-	}
-
-	plaintext, err := cipher.Decrypt(nonce, ciphertext, packet[:13])
+	plaintext, err := (*aead).Open(nil, nonce, ciphertext, packet[:13])
 	if err != nil {
 		return nil, fmt.Errorf("failed decrypting: %w", err)
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/lbodlev888/govpn/crypto"
+	"github.com/lbodlev888/govpn/crypto/symmetric"
 	"github.com/lbodlev888/govpn/proto"
 )
 
@@ -150,23 +151,35 @@ func handleHandshake(pkt []byte, src *net.UDPAddr) {
 		return
 	}
 
-	c2sKey, err := crypto.DeriveEncryptionKey(sharedKey, nil, "c2s_" + peerCfg.Name, crypto.KeySize)
+	c2s, err := crypto.DeriveEncryptionKey(sharedKey, nil, "c2s_" + peerCfg.Name, symmetric.KeySize)
 	if err != nil {
 		log.Println("Failed to derive c2s encryption key: " + err.Error())
 		return
 	}
 
-	s2cKey, err := crypto.DeriveEncryptionKey(sharedKey, nil, "s2c_" + peerCfg.Name, crypto.KeySize)
+	s2c, err := crypto.DeriveEncryptionKey(sharedKey, nil, "s2c_" + peerCfg.Name, symmetric.KeySize)
 	if err != nil {
 		log.Println("Failed to derive s2c encryption key: " + err.Error())
+		return
+	}
+
+	aeadC2S, err := symmetric.NewCipher(c2s, "aes-gcm")
+	if err != nil {
+		log.Println("Failed to init cipher: " + err.Error())
+		return
+	}
+
+	aeadS2C, err := symmetric.NewCipher(s2c, "aes-gcm")
+	if err != nil {
+		log.Println("Failed to init cipher: " + err.Error())
 		return
 	}
 
 	newPeer := &peer{
 		addr:      src,
 		virtualIP: net.ParseIP(peerCfg.Address),
-		s2cKey:    s2cKey,
-		c2sKey:    c2sKey,
+		aeadS2C:    aeadS2C,
+		aeadC2S:    aeadC2S,
 		createdAt: time.Now(),
 	}
 
@@ -261,24 +274,14 @@ func readFromIface(ctx context.Context) {
 }
 
 func sendEncrypted(peer *peer, messageType byte, packet []byte) {
-	nonce := make([]byte, crypto.NonceSize)
+	nonce := make([]byte, symmetric.NonceSize)
 	binary.BigEndian.PutUint64(nonce, peer.lastNonceOut.Add(1))
 
-	out := make([]byte, 1 + crypto.NonceSize + len(packet) + crypto.TagSize)
+	out := make([]byte, 1 + symmetric.NonceSize + len(packet) + symmetric.TagSize)
 	out[0] = messageType
 	copy(out[1:13], nonce)
 
-	cipher, err := crypto.NewCipher(peer.s2cKey)
-	if err != nil {
-		log.Println("Failed to init blake3 cipher: " + err.Error())
-		return
-	}
-
-	ciphertext, err := cipher.Encrypt(nonce, packet, out[:13])
-	if err != nil {
-		log.Println("Failed to encrypt: " + err.Error())
-		return
-	}
+	ciphertext := peer.aeadS2C.Seal(nil, nonce, packet, out[:13])
 	copy(out[13:], ciphertext)
 
 	if _, err := udpConn.WriteToUDP(out, peer.addr); err != nil {
@@ -287,19 +290,14 @@ func sendEncrypted(peer *peer, messageType byte, packet []byte) {
 }
 
 func parseEncrypted(peer *peer, packet []byte) ([]byte, error) {
-	if len(packet) < 1 + crypto.NonceSize {
+	if len(packet) < 1 + symmetric.NonceSize {
 		return nil, fmt.Errorf("packet too small")
 	}
 
-	nonce := packet[1:1 + crypto.NonceSize]
-	ciphertext := packet[1 + crypto.NonceSize:]
+	nonce := packet[1:1 + symmetric.NonceSize]
+	ciphertext := packet[1 + symmetric.NonceSize:]
 
-	cipher, err := crypto.NewCipher(peer.c2sKey)
-	if err != nil {
-		return nil, fmt.Errorf("failed to init cipher: %w", err)
-	}
-
-	plaintext, err := cipher.Decrypt(nonce, ciphertext, packet[:13])
+	plaintext, err := peer.aeadC2S.Open(nil, nonce, ciphertext, packet[:13])
 	if err != nil {
 		return nil, fmt.Errorf("failed decrypting: %w", err)
 	}
