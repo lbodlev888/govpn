@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/lbodlev888/govpn/config"
 	"github.com/lbodlev888/govpn/crypto"
@@ -24,7 +23,6 @@ type State string
 
 const (
 	buffersize       = 2048
-	sessionTimeout   = 5 * time.Minute
 
 	Handshaking State = "handshaking"
 	ServerTimeout State = "ServerHello Timeout"

@@ -66,7 +66,7 @@ func (sv *Server) handleConfirm(packet []byte, src *net.UDPAddr) {
 	sv.pendingMu.Lock()
 	defer sv.pendingMu.Unlock()
 	pend, ok := sv.pendingByAddr[src.String()]
-	if !ok || time.Since(pend.peer.createdAt) > 5 * time.Second {
+	if !ok || time.Since(pend.peer.createdAt) > sv.profile.Timers.PeerPendingTimeout {
 		return
 	}
 
@@ -178,8 +178,8 @@ func (sv *Server) handleHandshake(pkt []byte, src *net.UDPAddr) {
 	newPeer := &peer{
 		addr:      src,
 		virtualIP: net.ParseIP(peerCfg.Address),
-		aeadS2C:    aeadS2C,
-		aeadC2S:    aeadC2S,
+		aeadS2C:   aeadS2C,
+		aeadC2S:   aeadC2S,
 		createdAt: time.Now(),
 	}
 
@@ -187,7 +187,7 @@ func (sv *Server) handleHandshake(pkt []byte, src *net.UDPAddr) {
 	defer sv.pendingMu.Unlock()
 
 	for k, p := range sv.pendingByAddr {
-		if time.Since(p.peer.createdAt) > 5 * time.Second {
+		if time.Since(p.peer.createdAt) > sv.profile.Timers.PeerPendingTimeout {
 			delete(sv.pendingByAddr, k)
 		}
 	}
@@ -206,7 +206,7 @@ func (sv *Server) handleData(packet []byte, src *net.UDPAddr) {
 		return
 	}
 
-	if time.Since(peer.createdAt) > 6 * time.Minute {
+	if time.Since(peer.createdAt) > sv.profile.Timers.RejectAfter {
 		log.Println("Peer session lasted longer than expected")
 		sv.peersMu.Lock()
 		delete(sv.peersByAddr, src.String())
