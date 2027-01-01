@@ -97,16 +97,12 @@ func SignServerHello(privKey ed25519.PrivateKey, h *proto.ServerHello) error {
 	return nil
 }
 
-func CheckClientHello(pubKey ed25519.PublicKey, payload []byte, h *proto.ClientHello) bool {
+func CheckClientHello(pubKey ed25519.PublicKey, payload []byte, h *proto.ClientHello, signatureTimeout time.Duration) bool {
 	timestamp := int64(binary.BigEndian.Uint64(h.Timestamp))
-	diff := time.Now().Unix() - timestamp
-	if diff < 0 {
-		diff *= -1
-	}
 
 	payloadLen := len(h.Name) + proto.MLKEM768EncapsLen + proto.TimestampLen
 
-	status := diff < 2 && ed25519.VerifyWithOptions(pubKey, payload[2:2+payloadLen], h.Signature, &ed25519.Options{Context: "clientHello"}) == nil
+	status := time.Since(time.Unix(timestamp, 0)) < signatureTimeout && ed25519.VerifyWithOptions(pubKey, payload[2:2+payloadLen], h.Signature, &ed25519.Options{Context: "clientHello"}) == nil
 
 	return status
 }
