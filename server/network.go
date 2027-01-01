@@ -121,7 +121,7 @@ func (sv *Server) handleHandshake(pkt []byte, src *net.UDPAddr) {
 		return
 	}
 
-	if !crypto.CheckClientHello(pubKey, pkt, &clientHello) {
+	if !crypto.CheckClientHello(pubKey, pkt, &clientHello, sv.profile.Timers.ClientHelloTimeout) {
 		log.Printf("Invalid signature on client hello from %s\n", peerCfg.Name)
 		return
 	}
@@ -207,7 +207,7 @@ func (sv *Server) handleData(packet []byte, src *net.UDPAddr) {
 	}
 
 	if time.Since(peer.createdAt) > sv.profile.Timers.RejectAfter {
-		log.Println("Peer session lasted longer than expected")
+		log.Printf("Peer session %s lasted longer than expected\n", peer.virtualIP)
 		sv.peersMu.Lock()
 		delete(sv.peersByAddr, src.String())
 		delete(sv.peersByIP, peer.virtualIP.String())

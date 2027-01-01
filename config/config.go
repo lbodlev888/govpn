@@ -36,6 +36,7 @@ type Timers struct {
 	KeepaliveAckWait time.Duration
 	ServerTimeout time.Duration
 	PeerPendingTimeout time.Duration
+	ClientHelloTimeout time.Duration
 }
 
 type Profile struct {
@@ -52,6 +53,7 @@ func DefaultProfile() Profile {
 			ServerTimeout: 2 * time.Second,
 			PeerPendingTimeout: 5 * time.Second,
 			KeepaliveAckWait: 5 * time.Second,
+			ClientHelloTimeout: 2 * time.Second,
 		},
 	}
 }
