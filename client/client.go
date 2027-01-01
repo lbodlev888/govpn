@@ -45,7 +45,7 @@ type Client struct {
 	pubKey           ed25519.PublicKey
 	filter           proto.Filter
 	endpointAddr     string
-	profile *config.Profile
+	profile          *config.Profile
 }
 
 func NewClient(cfg config.PeerConfig, profile config.Profile) (*Client, error) {
