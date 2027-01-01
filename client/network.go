@@ -38,7 +38,7 @@ func (c *Client) keepaliveLoop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(5 * time.Second):
+		case <-time.After(c.profile.Timers.KeepaliveAckWait):
 			c.aeadC2S.Store(nil)
 			c.aeadS2C.Store(nil)
 			c.rehandshakeChan <- struct{}{}
@@ -147,7 +147,6 @@ func (c *Client) rehandshakeLoop(ctx context.Context, tunnelStatus chan <-State)
 		c.filter.Reset()
 		c.lastNonceOut.Store(0)
 
-		log.Println("Re-handshaking...")
 		tunnelStatus <- Handshaking
 
 		ephemeralMLKEM, err := mlkem.GenerateKey768()
@@ -178,7 +177,6 @@ func (c *Client) rehandshakeLoop(ctx context.Context, tunnelStatus chan <-State)
 		}
 
 		if _, err := c.conn.WriteTo(clientHelloBytes, c.serverAddr); err != nil {
-			log.Println("Failed to send ClientHello: " + err.Error())
 			tunnelStatus <- Unreachable
 			<-time.After(5 * time.Second)
 			continue
@@ -189,28 +187,24 @@ func (c *Client) rehandshakeLoop(ctx context.Context, tunnelStatus chan <-State)
 		case <-ctx.Done():
 			return
 		case respBuf = <-c.serverHelloChan:
-		case <-time.After(2 * time.Second):
-			log.Println("ServerHello timeout")
+		case <-time.After(c.profile.Timers.ServerTimeout):
 			tunnelStatus <- ServerTimeout
 			continue
 		}
 
 		serverHello, err := proto.DecodeServerHello(respBuf)
 		if err != nil {
-			log.Println("Invalid ServerHello: " + err.Error())
 			tunnelStatus <- HandshakeFailed
 			continue
 		}
 
 		if !crypto.CheckServerHello(c.pubKey, serverHello) {
-			log.Println("Invalid signature from server")
 			tunnelStatus <- HandshakeFailed
 			continue
 		}
 
 		sharedSecret, err := ephemeralMLKEM.Decapsulate(serverHello.Ciphertext)
 		if err != nil {
-			log.Println("Could not decapsulate ServerHello: " + err.Error())
 			tunnelStatus <- HandshakeFailed
 			continue
 		}
@@ -251,7 +245,7 @@ func (c *Client) rehandshakeLoop(ctx context.Context, tunnelStatus chan <-State)
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(sessionTimeout): //re-establish encrypted connection
+		case <-time.After(c.profile.Timers.Rekey): //re-establish encrypted connection
 		case <-c.rehandshakeChan:
 		}
 	}

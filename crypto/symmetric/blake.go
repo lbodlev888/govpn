@@ -3,12 +3,14 @@ package symmetric
 import (
 	"crypto/subtle"
 	"encoding/binary"
+	"sync"
 
 	"github.com/zeebo/blake3"
 )
 
 type blaker struct {
 	hEnc, hMac *blake3.Hasher
+	encMu, macMu sync.Mutex
 }
 
 func newBlakerBackend(key []byte) *blaker {
@@ -20,7 +22,10 @@ func newBlakerBackend(key []byte) *blaker {
 	return &b
 }
 
-func (b blaker) keystreamXOR(nonce, src []byte) []byte {
+func (b *blaker) keystreamXOR(nonce, src []byte) []byte {
+	b.encMu.Lock()
+	defer b.encMu.Unlock()
+
 	dst := make([]byte, len(src))
 
 	b.hEnc.WriteString("v1 stream")
@@ -33,7 +38,10 @@ func (b blaker) keystreamXOR(nonce, src []byte) []byte {
 	return dst
 }
 
-func (b blaker) tag(nonce, ciphertext, aad []byte) []byte {
+func (b *blaker) tag(nonce, ciphertext, aad []byte) []byte {
+	b.macMu.Lock()
+	defer b.macMu.Unlock()
+
 	b.hMac.WriteString("v1 tag")
 	b.hMac.Write(nonce)
 	b.hMac.Write(ciphertext)
@@ -49,7 +57,7 @@ func (b blaker) tag(nonce, ciphertext, aad []byte) []byte {
 	return mac
 }
 
-func (b blaker) deriveKeys(key []byte) ([]byte, []byte) {
+func (b *blaker) deriveKeys(key []byte) ([]byte, []byte) {
 	h, _ := blake3.NewKeyed(key)
 	h.WriteString("v1 keys")
 	okm := make([]byte, KeySize * 2)

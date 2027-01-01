@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/lbodlev888/govpn/config"
 	"golang.org/x/crypto/chacha20poly1305"
 )
 
@@ -75,17 +76,17 @@ func (b *customBase) Open(dst, nonce, ciphertext, aad []byte) ([]byte, error) {
 	return dst, nil
 }
 
-func NewCipher(key []byte, backend string) (Cipher, error) {
+func NewCipher(key []byte, backend config.CipherBackend) (Cipher, error) {
 	if len(key) != KeySize {
 		return nil, ErrInvalidKey
 	}
 
 	switch backend {
-	case "blake3":
+	case config.Blake3:
 		return &customBase{newBlakerBackend(key)}, nil
-	case "shake256":
+	case config.Shake256:
 		return &customBase{newShakerBackend(key)}, nil
-	case "aes-gcm":
+	case config.AES256GCM:
 		block, err := aes.NewCipher(key)
 		if err != nil {
 			return nil, err
@@ -97,7 +98,7 @@ func NewCipher(key []byte, backend string) (Cipher, error) {
 		}
 
 		return aead, nil
-	case "chacha20-poly1305":
+	case config.ChaCha20Poly1305:
 		aead, err := chacha20poly1305.New(key)
 		if err != nil {
 			return nil, err

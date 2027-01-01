@@ -4,10 +4,12 @@ import (
 	"crypto/sha3"
 	"crypto/subtle"
 	"encoding/binary"
+	"sync"
 )
 
 type shaker struct {
 	hEnc, hMac *sha3.SHAKE
+	encMu, macMu sync.Mutex
 }
 
 func newShakerBackend(key []byte) *shaker {
@@ -21,7 +23,10 @@ func newShakerBackend(key []byte) *shaker {
 	return &s
 }
 
-func (s shaker) keystreamXOR(nonce, src []byte) []byte {
+func (s *shaker) keystreamXOR(nonce, src []byte) []byte {
+	s.encMu.Lock()
+	defer s.encMu.Unlock()
+
 	dst := make([]byte, len(src))
 
 	s.hEnc.Write([]byte("v1 stream"))
@@ -33,7 +38,10 @@ func (s shaker) keystreamXOR(nonce, src []byte) []byte {
 	return dst
 }
 
-func (s shaker) tag(nonce, ciphertext, aad []byte) []byte {
+func (s *shaker) tag(nonce, ciphertext, aad []byte) []byte {
+	s.macMu.Lock()
+	defer s.macMu.Unlock()
+
 	s.hMac.Write([]byte("v1 tag"))
 	s.hMac.Write(nonce)
 	s.hMac.Write(ciphertext)
@@ -49,7 +57,7 @@ func (s shaker) tag(nonce, ciphertext, aad []byte) []byte {
 	return mac
 }
 
-func (s shaker) deriveKeys(key []byte) ([]byte, []byte) {
+func (s *shaker) deriveKeys(key []byte) ([]byte, []byte) {
 	h := sha3.NewCSHAKE256(nil, []byte("v1 keys"))
 	h.Write(key)
 
