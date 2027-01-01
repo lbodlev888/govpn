@@ -134,8 +134,10 @@ func (sv *Server) handleHandshake(pkt []byte, src *net.UDPAddr) {
 
 	sharedKey, ciphertext := encaps.Encapsulate()
 
-	serverHello := proto.ServerHello{Ciphertext: ciphertext}
-	if err := crypto.SignServerHello(sv.privKey, &serverHello); err != nil {
+	serverHello := proto.ServerHello{
+		Ciphertext: ciphertext,
+	}
+	if err := crypto.SignServerHello(sv.privKey, pkt[1:], &serverHello); err != nil {
 		log.Println("Failed to sign server hello: " + err.Error())
 		return
 	}

@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/hkdf"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
@@ -85,9 +86,13 @@ func SignClientHello(privKey ed25519.PrivateKey, h *proto.ClientHello) error {
 	return nil
 }
 
-func SignServerHello(privKey ed25519.PrivateKey, h *proto.ServerHello) error {
-	payload := make([]byte, 0, proto.MLKEM768CiphertextLen)
+func SignServerHello(privKey ed25519.PrivateKey, clientHello []byte, h *proto.ServerHello) error {
+	hash := sha256.Sum256(clientHello)
+	h.ClientHelloHash = hash[:]
+
+	payload := make([]byte, 0, proto.MLKEM768CiphertextLen + proto.SHA256HashSize)
 	payload = append(payload, h.Ciphertext...)
+	payload = append(payload, h.ClientHelloHash...)
 
 	signature, err := privKey.Sign(nil, payload, &ed25519.Options{Context: "serverHello"})
 	if err != nil {
@@ -102,11 +107,22 @@ func CheckClientHello(pubKey ed25519.PublicKey, payload []byte, h *proto.ClientH
 
 	payloadLen := len(h.Name) + proto.MLKEM768EncapsLen + proto.TimestampLen
 
-	status := time.Since(time.Unix(timestamp, 0)) < signatureTimeout && ed25519.VerifyWithOptions(pubKey, payload[2:2+payloadLen], h.Signature, &ed25519.Options{Context: "clientHello"}) == nil
-
-	return status
+	return time.Since(time.Unix(timestamp, 0)) < signatureTimeout && ed25519.VerifyWithOptions(pubKey, payload[2:2+payloadLen], h.Signature, &ed25519.Options{Context: "clientHello"}) == nil
 }
 
-func CheckServerHello(pubKey ed25519.PublicKey, h proto.ServerHello) bool {
-	return ed25519.VerifyWithOptions(pubKey, h.Ciphertext, h.Signature, &ed25519.Options{Context: "serverHello"}) == nil
+func CheckServerHello(pubKey ed25519.PublicKey, clientHello []byte, sh proto.ServerHello) error {
+	message := make([]byte, 0, proto.MLKEM768CiphertextLen + proto.SHA256HashSize)
+	message = append(message, sh.Ciphertext...)
+	message = append(message, sh.ClientHelloHash...)
+
+	if err := ed25519.VerifyWithOptions(pubKey, message, sh.Signature, &ed25519.Options{Context: "serverHello"}); err != nil {
+		return fmt.Errorf("invalid signature: %w", err)
+	}
+
+	clientHelloHash := sha256.Sum256(clientHello)
+	if subtle.ConstantTimeCompare(clientHelloHash[:], sh.ClientHelloHash) != 1 {
+		return fmt.Errorf("invalid client hello hash in server hello")
+	}
+
+	return nil
 }

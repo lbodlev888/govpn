@@ -15,6 +15,7 @@ const (
 	MLKEM768EncapsLen     = 1184
 	ED25519SignatureSize  = 64
 	TimestampLen          = 8
+	SHA256HashSize = 32
 
 	MaxNameLen = 255
 )
@@ -29,6 +30,7 @@ type ClientHello struct {
 type ServerHello struct {
 	Ciphertext []byte
 	Signature  []byte
+	ClientHelloHash []byte
 }
 
 func EncodeClientHello(h ClientHello) ([]byte, error) {
@@ -82,20 +84,32 @@ func EncodeServerHello(h ServerHello) ([]byte, error) {
 	if len(h.Signature) != ED25519SignatureSize {
 		return nil, fmt.Errorf("invalid signature length %d", len(h.Signature))
 	}
+	if len(h.ClientHelloHash) != SHA256HashSize {
+		return nil, fmt.Errorf("invalid client hello hash length %d", len(h.ClientHelloHash))
+	}
 
-	buf := make([]byte, 1+MLKEM768CiphertextLen+ED25519SignatureSize)
+	buf := make([]byte, 1, 1 + MLKEM768CiphertextLen + SHA256HashSize + ED25519SignatureSize)
 	buf[0] = MsgServerHello
-	copy(buf[1:], h.Ciphertext)
-	copy(buf[1+MLKEM768CiphertextLen:], h.Signature)
+	buf = append(buf, h.Ciphertext...)
+	buf = append(buf, h.ClientHelloHash...)
+	buf = append(buf, h.Signature...)
+	//copy(buf[1:], h.Ciphertext)
+	//copy(buf[1+MLKEM768CiphertextLen:], h.Signature)
 	return buf, nil
 }
 
 func DecodeServerHello(buf []byte) (ServerHello, error) {
-	if len(buf) != 1+MLKEM768CiphertextLen+ED25519SignatureSize || buf[0] != MsgServerHello {
+	if len(buf) != 1 + MLKEM768CiphertextLen + ED25519SignatureSize + SHA256HashSize || buf[0] != MsgServerHello {
 		return ServerHello{}, fmt.Errorf("malformed serverHello")
 	}
+
+	ciphertext := buf[1 : 1 + MLKEM768CiphertextLen]
+	hash := buf[1 + MLKEM768CiphertextLen : 1 + MLKEM768CiphertextLen + SHA256HashSize]
+	signature := buf[1 + MLKEM768CiphertextLen + SHA256HashSize:]
+
 	return ServerHello{
-		Ciphertext: append([]byte(nil), buf[1:1+MLKEM768CiphertextLen]...),
-		Signature:  append([]byte(nil), buf[1+MLKEM768CiphertextLen:]...),
+		Ciphertext: append([]byte(nil), ciphertext...),
+		Signature:  append([]byte(nil), signature...),
+		ClientHelloHash: append([]byte(nil), hash...),
 	}, nil
 }

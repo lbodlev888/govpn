@@ -198,7 +198,8 @@ func (c *Client) rehandshakeLoop(ctx context.Context, tunnelStatus chan <-State)
 			continue
 		}
 
-		if !crypto.CheckServerHello(c.pubKey, serverHello) {
+		if err := crypto.CheckServerHello(c.pubKey, clientHelloBytes[1:], serverHello); err != nil {
+			log.Println("invalid server hello: " + err.Error())
 			tunnelStatus <- HandshakeFailed
 			continue
 		}
